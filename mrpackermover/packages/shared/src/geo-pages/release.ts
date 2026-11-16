@@ -218,6 +218,28 @@ export const SUBAREA_RELEASE_ORDER: readonly string[] = [
   'ghaziabad/vasundhara/vasundhara-sector-14',
   'ghaziabad/vasundhara/vasundhara-sector-10',
   'ghaziabad/vasundhara/vasundhara-sector-3',
+  // Then the two Shalimar Garden extensions (13 Nov 2026): the only other parts of
+  // Ghaziabad with enough named societies; Rajendra Nagar, Raj Nagar and the block
+  // colonies are plotted, so they stay on their locality's page.
+  'ghaziabad/shalimar-garden/shalimar-garden-extension-1',
+  'ghaziabad/shalimar-garden/shalimar-garden-extension-2',
+  // Then eight more Noida sectors (13 Nov 2026). These are area pages, not sub-areas, but
+  // they ride this daily queue: the first release's clock has run out (manifest.ts `daily`).
+  'noida/sector-78',
+  'noida/sector-75',
+  'noida/sector-74',
+  'noida/sector-61',
+  'noida/sector-119',
+  'noida/sector-79',
+  'noida/sector-107',
+  'noida/sector-34',
+  // Then Noida's famous named places (16 Nov 2026): the Army and Air Force townships and
+  // two tenant hubs. Jaypee Wish Town, Sports City and Gaur City were left out: their
+  // sector pages (or Greater Noida West) already cover them.
+  'noida/arun-vihar',
+  'noida/jalvayu-vihar',
+  'noida/baraula',
+  'noida/salarpur-khadar',
 ];
 
 /** The env variable that starts the sub-area clock. */

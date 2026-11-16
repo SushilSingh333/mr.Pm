@@ -37,6 +37,18 @@ import { noidaSector18 } from './localities/noida--sector-18.js';
 import { noidaSector50 } from './localities/noida--sector-50.js';
 import { noidaSector52 } from './localities/noida--sector-52.js';
 import { noidaSector62 } from './localities/noida--sector-62.js';
+import { noidaSector78 } from './localities/noida--sector-78.js';
+import { noidaSector75 } from './localities/noida--sector-75.js';
+import { noidaSector74 } from './localities/noida--sector-74.js';
+import { noidaSector61 } from './localities/noida--sector-61.js';
+import { noidaSector119 } from './localities/noida--sector-119.js';
+import { noidaSector79 } from './localities/noida--sector-79.js';
+import { noidaSector107 } from './localities/noida--sector-107.js';
+import { noidaSector34 } from './localities/noida--sector-34.js';
+import { noidaArunVihar } from './localities/noida--arun-vihar.js';
+import { noidaJalvayuVihar } from './localities/noida--jalvayu-vihar.js';
+import { noidaBaraula } from './localities/noida--baraula.js';
+import { noidaSalarpurKhadar } from './localities/noida--salarpur-khadar.js';
 import { noidaSector63 } from './localities/noida--sector-63.js';
 import { greaterNoidaAlpha } from './localities/greater-noida--alpha.js';
 import { greaterNoidaBeta } from './localities/greater-noida--beta.js';
@@ -70,6 +82,8 @@ import { ghaziabadRajNagarExtension } from './localities/ghaziabad--raj-nagar-ex
 import { ghaziabadRajendraNagar } from './localities/ghaziabad--rajendra-nagar.js';
 import { ghaziabadSahibabad } from './localities/ghaziabad--sahibabad.js';
 import { ghaziabadShalimarGarden } from './localities/ghaziabad--shalimar-garden.js';
+import { ghaziabadShalimarGardenExtension1 } from './localities/ghaziabad--shalimar-garden--extension-1.js';
+import { ghaziabadShalimarGardenExtension2 } from './localities/ghaziabad--shalimar-garden--extension-2.js';
 import { ghaziabadShastriNagar } from './localities/ghaziabad--shastri-nagar-ghaziabad.js';
 import { ghaziabadSiddharthVihar } from './localities/ghaziabad--siddharth-vihar.js';
 import { ghaziabadVaishali } from './localities/ghaziabad--vaishali.js';
@@ -172,6 +186,20 @@ export const LOCALITY_PAGES: Record<string, GeoPage> = {
   'noida/sector-50': noidaSector50,
   'noida/sector-52': noidaSector52,
   'noida/sector-62': noidaSector62,
+  // More Noida sectors (13 Nov 2026), released one a day on the daily queue (release.ts).
+  'noida/sector-78': noidaSector78,
+  'noida/sector-75': noidaSector75,
+  'noida/sector-74': noidaSector74,
+  'noida/sector-61': noidaSector61,
+  'noida/sector-119': noidaSector119,
+  'noida/sector-79': noidaSector79,
+  'noida/sector-107': noidaSector107,
+  'noida/sector-34': noidaSector34,
+  // Famous named places of Noida (16 Nov 2026), on the same daily queue.
+  'noida/arun-vihar': noidaArunVihar,
+  'noida/jalvayu-vihar': noidaJalvayuVihar,
+  'noida/baraula': noidaBaraula,
+  'noida/salarpur-khadar': noidaSalarpurKhadar,
   'noida/sector-63': noidaSector63,
   'greater-noida/alpha': greaterNoidaAlpha,
   'greater-noida/beta': greaterNoidaBeta,
@@ -207,6 +235,9 @@ export const LOCALITY_PAGES: Record<string, GeoPage> = {
   'ghaziabad/rajendra-nagar': ghaziabadRajendraNagar,
   'ghaziabad/sahibabad': ghaziabadSahibabad,
   'ghaziabad/shalimar-garden': ghaziabadShalimarGarden,
+  // Shalimar Garden's two extensions, sub-areas like the Khands (release.ts).
+  'ghaziabad/shalimar-garden/shalimar-garden-extension-1': ghaziabadShalimarGardenExtension1,
+  'ghaziabad/shalimar-garden/shalimar-garden-extension-2': ghaziabadShalimarGardenExtension2,
   'ghaziabad/shastri-nagar-ghaziabad': ghaziabadShastriNagar,
   'ghaziabad/siddharth-vihar': ghaziabadSiddharthVihar,
   'ghaziabad/vaishali': ghaziabadVaishali,

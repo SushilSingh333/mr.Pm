@@ -523,7 +523,12 @@ export async function buildManifest(payload: Payload, siteOrigin: string): Promi
     if (LOCALITY_REDIRECTS[place.key]) continue;
     const lid = sid(loc.id);
     const brief = LOCALITY_PAGES[place.key];
-    const released = place.area
+    // The daily queue (SUBAREA_RELEASE_ORDER, one page a day at 14:00 IST) holds the
+    // sub-areas and also any new area page added after the first release finished (the new
+    // Noida sectors, 13 Nov 2026): the first release's clock has run out, so an area page
+    // left on it would go live the moment it was added.
+    const daily = Boolean(place.area) || SUBAREA_RELEASE_ORDER.includes(place.key);
+    const released = daily
       ? isSubAreaReleased(place.key, subAreaStart, releaseNow)
       : isLocalityReleased(place.key, releaseStart, releaseNow);
     if (brief && !released) {
@@ -548,7 +553,7 @@ export async function buildManifest(payload: Payload, siteOrigin: string): Promi
     publishedLocalityIds.add(lid);
     const releasedAt = !brief
       ? null
-      : place.area
+      : daily
         ? subAreaReleaseTime(place.key, subAreaStart)
         : localityReleaseTime(place.key, releaseStart);
     if (releasedAt) {

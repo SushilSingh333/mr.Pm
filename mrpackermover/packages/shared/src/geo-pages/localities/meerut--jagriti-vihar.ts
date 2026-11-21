@@ -19,7 +19,6 @@ export const meerutJagritiVihar: GeoPage = {
     'Bhagirathi Enclave',
     'Himalaya Enclave',
     'Vaishno Somdutt City Villa',
-    'Prasandi Dwarika Height',
     'Jagriti Vihar Extension',
     'Aries Imperial Heights',
     'Kanha Enclave',
@@ -31,7 +30,7 @@ export const meerutJagritiVihar: GeoPage = {
       blocks: [
         {
           kind: 'text',
-          body: 'Jagriti Vihar is a planned colony in Meerut beside LLRM Medical College. It is laid out in numbered sectors, and the Nagar Nigam even names its wards after them. Awas Vikas flats such as Bhagirathi Enclave and Himalaya Enclave stand beside private projects like Prasandi Dwarika Height.',
+          body: 'Jagriti Vihar is a planned colony in Meerut beside LLRM Medical College. It is laid out in numbered sectors, and the Nagar Nigam even names its wards after them. Awas Vikas flats such as Bhagirathi Enclave and Himalaya Enclave stand beside private projects like Aries Imperial Heights.',
         },
         {
           kind: 'list',

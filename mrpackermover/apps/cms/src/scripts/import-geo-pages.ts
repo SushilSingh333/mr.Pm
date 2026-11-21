@@ -22,12 +22,17 @@
  *     left alone.
  *   - Fills only what is blank. A field or list an editor has filled is kept, unless you
  *     pass --force, which replaces the whole "Page content" group with the brief.
+ *   - --only=<key>[,<key>…] touches just those pages (keys as in the briefs:
+ *     "meerut/jagriti-vihar", "ghaziabad/indirapuram/vaibhav-khand", "noida/home-shifting"),
+ *     so one corrected brief can be pushed with --force without overwriting every other
+ *     page an editor may have changed.
  *   - Written through Payload, so versions and the build trigger behave as for a hand edit.
  *
  * Usage (from apps/cms):
  *   npx tsx src/scripts/import-geo-pages.ts --dry-run
  *   npx tsx src/scripts/import-geo-pages.ts
  *   npx tsx src/scripts/import-geo-pages.ts --force
+ *   npx tsx src/scripts/import-geo-pages.ts --force --only=meerut/jagriti-vihar
  */
 import fs from 'node:fs';
 import type { GeoPage } from '@mpm/shared';
@@ -52,6 +57,30 @@ const { default: config } = await import('../payload.config.js');
 
 const dryRun = process.argv.includes('--dry-run');
 const force = process.argv.includes('--force');
+/** --only=a,b: the brief keys to touch; every other page is left alone. */
+const onlyArg = process.argv.find((a) => a.startsWith('--only='));
+const only = onlyArg
+  ? new Set(
+      onlyArg
+        .slice('--only='.length)
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean),
+    )
+  : null;
+const inScope = (key: string): boolean => !only || only.has(key);
+if (only) {
+  const known = new Set([
+    ...Object.keys(CITY_PAGES),
+    ...Object.keys(LOCALITY_PAGES),
+    ...Object.keys(CITY_SERVICE_PAGES),
+  ]);
+  const unknown = [...only].filter((k) => !known.has(k));
+  if (unknown.length) {
+    console.error(`--only: no brief for ${unknown.join(', ')}`);
+    process.exit(1);
+  }
+}
 
 /** The whole "Page content" group, filled from the brief. */
 function fromBrief(p: GeoPage): Record<string, unknown> {
@@ -114,6 +143,7 @@ for (const doc of docs) {
   const brief = doc.type === 'city' ? CITY_PAGES[key] : LOCALITY_PAGES[key];
   if (!brief) continue;
   matched.add(`${doc.type}:${key}`);
+  if (!inScope(key)) continue;
 
   const current = doc.body ?? {};
   const wanted = fromBrief(brief);
@@ -151,7 +181,7 @@ const createdIds = new Map<string, string | number>();
 let created = 0;
 // Areas before their sub-areas (a Khand is created under its area, which must exist first).
 const missing = Object.entries(LOCALITY_PAGES)
-  .filter(([key]) => !matched.has(`locality:${key}`))
+  .filter(([key]) => !matched.has(`locality:${key}`) && inScope(key))
   .sort(([a], [b]) => a.split('/').length - b.split('/').length);
 for (const [key, brief] of missing) {
   const parts = key.split('/');
@@ -220,6 +250,7 @@ const ref = (r: Doc['parent'] | undefined): string =>
 let csChanged = 0;
 let csCreated = 0;
 for (const [key, brief] of Object.entries(CITY_SERVICE_PAGES)) {
+  if (!inScope(key)) continue;
   const [citySlug = '', serviceSlug = ''] = key.split('/');
   const cityId = cityIdBySlug.get(citySlug);
   const serviceId = serviceIdBySlug.get(serviceSlug);

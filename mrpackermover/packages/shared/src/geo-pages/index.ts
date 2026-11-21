@@ -49,6 +49,32 @@ import { noidaArunVihar } from './localities/noida--arun-vihar.js';
 import { noidaJalvayuVihar } from './localities/noida--jalvayu-vihar.js';
 import { noidaBaraula } from './localities/noida--baraula.js';
 import { noidaSalarpurKhadar } from './localities/noida--salarpur-khadar.js';
+import { delhiDwarkaSector10 } from './localities/delhi--dwarka--dwarka-sector-10.js';
+import { delhiDwarkaSector6 } from './localities/delhi--dwarka--dwarka-sector-6.js';
+import { delhiDwarkaSector12 } from './localities/delhi--dwarka--dwarka-sector-12.js';
+import { delhiDwarkaSector11 } from './localities/delhi--dwarka--dwarka-sector-11.js';
+import { delhiDwarkaSector22 } from './localities/delhi--dwarka--dwarka-sector-22.js';
+import { delhiRohiniSector9 } from './localities/delhi--rohini--rohini-sector-9.js';
+import { delhiRohiniSector13 } from './localities/delhi--rohini--rohini-sector-13.js';
+import { delhiVasantKunjSectorC } from './localities/delhi--vasant-kunj--vasant-kunj-sector-c.js';
+import { delhiAlaknanda } from './localities/delhi--alaknanda.js';
+import { delhiVasundharaEnclave } from './localities/delhi--vasundhara-enclave.js';
+import { faridabadSector88 } from './localities/faridabad--greater-faridabad--sector-88-faridabad.js';
+import { faridabadSector86 } from './localities/faridabad--greater-faridabad--sector-86-faridabad.js';
+import { faridabadCharmwoodVillage } from './localities/faridabad--surajkund--charmwood-village.js';
+import { faridabadSector21C } from './localities/faridabad--badkhal--sector-21c-faridabad.js';
+import { meerutSushantCity } from './localities/meerut--partapur--sushant-city.js';
+import { gurgaonNirvanaCountry } from './localities/gurgaon--nirvana-country.js';
+import { gurgaonSouthCity1 } from './localities/gurgaon--south-city-1.js';
+import { gurgaonSushantLok1 } from './localities/gurgaon--sushant-lok-1.js';
+import { gurgaonDlfPhase4 } from './localities/gurgaon--dlf-phase-4.js';
+import { gurgaonSector57 } from './localities/gurgaon--sector-57-gurgaon.js';
+import { gurgaonDlfPhase2 } from './localities/gurgaon--dlf-phase-2.js';
+import { gurgaonSector15 } from './localities/gurgaon--sector-15-gurgaon.js';
+import { gurgaonSector56 } from './localities/gurgaon--golf-course-extension-road--sector-56-gurgaon.js';
+import { gurgaonSector109 } from './localities/gurgaon--dwarka-expressway--sector-109-gurgaon.js';
+import { greaterNoidaTechzone4 } from './localities/greater-noida--greater-noida-west--techzone-4.js';
+import { greaterNoidaWestSector1 } from './localities/greater-noida--greater-noida-west--sector-1-greater-noida-west.js';
 import { noidaSector63 } from './localities/noida--sector-63.js';
 import { greaterNoidaAlpha } from './localities/greater-noida--alpha.js';
 import { greaterNoidaBeta } from './localities/greater-noida--beta.js';
@@ -200,6 +226,34 @@ export const LOCALITY_PAGES: Record<string, GeoPage> = {
   'noida/jalvayu-vihar': noidaJalvayuVihar,
   'noida/baraula': noidaBaraula,
   'noida/salarpur-khadar': noidaSalarpurKhadar,
+  // Sectors, parts and named places of Delhi, Faridabad and Meerut (17 Nov 2026), daily queue.
+  'delhi/dwarka/dwarka-sector-10': delhiDwarkaSector10,
+  'delhi/dwarka/dwarka-sector-6': delhiDwarkaSector6,
+  'delhi/dwarka/dwarka-sector-12': delhiDwarkaSector12,
+  'delhi/dwarka/dwarka-sector-11': delhiDwarkaSector11,
+  'delhi/dwarka/dwarka-sector-22': delhiDwarkaSector22,
+  'delhi/rohini/rohini-sector-9': delhiRohiniSector9,
+  'delhi/rohini/rohini-sector-13': delhiRohiniSector13,
+  'delhi/vasant-kunj/vasant-kunj-sector-c': delhiVasantKunjSectorC,
+  'delhi/alaknanda': delhiAlaknanda,
+  'delhi/vasundhara-enclave': delhiVasundharaEnclave,
+  'faridabad/greater-faridabad/sector-88-faridabad': faridabadSector88,
+  'faridabad/greater-faridabad/sector-86-faridabad': faridabadSector86,
+  'faridabad/surajkund/charmwood-village': faridabadCharmwoodVillage,
+  'faridabad/badkhal/sector-21c-faridabad': faridabadSector21C,
+  'meerut/partapur/sushant-city': meerutSushantCity,
+  // Gurgaon and Greater Noida (17 Nov 2026), same daily queue.
+  'gurgaon/nirvana-country': gurgaonNirvanaCountry,
+  'gurgaon/sushant-lok-1': gurgaonSushantLok1,
+  'gurgaon/dlf-phase-4': gurgaonDlfPhase4,
+  'gurgaon/south-city-1': gurgaonSouthCity1,
+  'gurgaon/sector-57-gurgaon': gurgaonSector57,
+  'gurgaon/dlf-phase-2': gurgaonDlfPhase2,
+  'gurgaon/sector-15-gurgaon': gurgaonSector15,
+  'gurgaon/golf-course-extension-road/sector-56-gurgaon': gurgaonSector56,
+  'gurgaon/dwarka-expressway/sector-109-gurgaon': gurgaonSector109,
+  'greater-noida/greater-noida-west/techzone-4': greaterNoidaTechzone4,
+  'greater-noida/greater-noida-west/sector-1-greater-noida-west': greaterNoidaWestSector1,
   'noida/sector-63': noidaSector63,
   'greater-noida/alpha': greaterNoidaAlpha,
   'greater-noida/beta': greaterNoidaBeta,

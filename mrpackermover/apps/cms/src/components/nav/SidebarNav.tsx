@@ -5,6 +5,7 @@ import { BrandIcon } from '../graphics/BrandIcon.js';
 import { MIcon } from '../icons/MIcon.js';
 import { NavRow } from './NavRow.js';
 import { NavDismiss } from './NavDismiss.js';
+import { LeadAlerts } from './LeadAlerts.js';
 
 /**
  * Sidebar header (admin.components.beforeNavLinks): Create, then Dashboard, Leads, Schedule
@@ -219,6 +220,8 @@ export async function SidebarNav(props: ServerProps): Promise<React.JSX.Element>
             activeOn="/admin/calendar"
             title="Booked moves by day"
           />
+          {/* Push alerts for new leads on this phone or laptop - a switch, not a page. */}
+          <LeadAlerts />
         </>
       )}
 
@@ -266,6 +269,9 @@ html[data-theme="dark"] .mpm-nav__create:hover { box-shadow:0 1px 3px rgba(0,0,0
   font-size:14px; font-weight:400; letter-spacing:.01em;
   transition:background .12s; }
 .mpm-nav__row:hover { background:var(--mpm-hover); }
+/* Lead alerts is a switch, so a <button> - drawn exactly like the link rows. */
+.mpm-nav__alerts { width:100%; border:0; background:none; font-family:inherit; text-align:left; cursor:pointer; }
+.mpm-nav__alerts:disabled { cursor:progress; }
 .mpm-nav__row-ico { flex:none; color:var(--mpm-ink-2); }
 .mpm-nav__row-label { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .mpm-nav__row-n { flex:none; font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; color:var(--mpm-ink-2); }

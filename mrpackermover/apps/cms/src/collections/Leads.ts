@@ -2,6 +2,7 @@ import type { CollectionConfig, FieldAccess } from 'payload';
 import { DAY_AND_TIME, DAY_ONLY, checkYear } from '../lib/date-display.js';
 import { lostByMeEndpoint } from '../endpoints/lost-by-me.js';
 import { inheritedStage, toSnap } from '../lib/loss-history.js';
+import { alertLeadChange } from '../lib/lead-alerts.js';
 import {
   leadsRead,
   leadsUpdate,
@@ -718,6 +719,27 @@ export const Leads: CollectionConfig = {
         }
 
         return data;
+      },
+    ],
+    /**
+     * Lead alerts on phones and laptops (lib/lead-alerts.ts): a new lead, a lead handed
+     * to someone, or a customer back in touch buzzes the people it concerns.
+     *
+     * Sent on the next tick, not awaited: the person saving (or the customer submitting
+     * the quote form) is never kept waiting on Google's or Apple's push service, and a
+     * push that fails can never undo the save. Scripts that rewrite leads in bulk set
+     * `context.skipLeadAlerts` so a backfill does not ring every phone in the office.
+     */
+    afterChange: [
+      ({ doc, previousDoc, operation, req }) => {
+        if (operation !== 'create' && operation !== 'update') return doc;
+        if (req.context?.skipLeadAlerts) return doc;
+        const payload = req.payload;
+        const actorId = req.user?.id != null ? String(req.user.id) : null;
+        setImmediate(() => {
+          void alertLeadChange(payload, { operation, doc, previousDoc, actorId });
+        });
+        return doc;
       },
     ],
   },

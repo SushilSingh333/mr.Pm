@@ -269,6 +269,24 @@ export const SUBAREA_RELEASE_ORDER: readonly string[] = [
   'delhi/dwarka/dwarka-sector-11',
   'gurgaon/dlf-phase-2',
   'delhi/dwarka/dwarka-sector-22',
+  // Fourth round (21 Nov 2026): Delhi colonies (Vikaspuri, Paschim Vihar, Shalimar Bagh, Ashok
+  // Vihar, Sarita Vihar, C.R. Park, Vasant Vihar, Rajouri Garden), Vasant Kunj Sector B and the
+  // best remaining sectors elsewhere. Dropped as thin: Defence Colony, Noida 93/93A/76/77/100,
+  // Chi 5, GNW 16B and 10, Meerut Shatabdi Nagar and Shradhapuri.
+  'delhi/vikaspuri',
+  'gurgaon/sector-82-gurgaon',
+  'delhi/vasant-kunj/vasant-kunj-sector-b',
+  'faridabad/greater-faridabad/sector-82-faridabad',
+  'delhi/paschim-vihar',
+  'greater-noida/zeta-1',
+  'delhi/shalimar-bagh',
+  'ghaziabad/rajendra-nagar/rajendra-nagar-sector-5',
+  'delhi/sarita-vihar',
+  'gurgaon/golf-course-extension-road/sector-65-gurgaon',
+  'delhi/ashok-vihar',
+  'delhi/chittaranjan-park',
+  'delhi/vasant-vihar',
+  'delhi/rajouri-garden',
 ];
 
 /** The env variable that starts the sub-area clock. */

@@ -1,6 +1,6 @@
 import type { GeoPage } from '../types.js';
 
-/** Sector 75 (Noida) locality page: sourced local facts (Spectrum @ Metro, Rainbow and Noida Sector 76 Aqua Line stops, Vishwakarma Road, Indraprastha Global School, Dasnac The Jewel towers, high-rise societies beside Sectors 74, 76 and 77). */
+/** Sector 75 (Noida) locality page: sourced local facts (Spectrum @ Metro, Rainbow and Noida Sector 76 Aqua Line stops, Vishwakarma Road, Dasnac The Jewel towers, high-rise societies beside Sectors 74, 76 and 77). */
 export const noidaSector75: GeoPage = {
   name: 'Sector 75',
   title: 'Movers in Sector 75 | Lift Slot Booked Ahead | MrMoverPacker',
@@ -45,7 +45,6 @@ export const noidaSector75: GeoPage = {
             'Tall towers. Dasnac The Jewel has towers of up to 28 floors, so the service lift slot sets the pace of the day.',
             'A busy mall. Spectrum @ Metro brings shoppers, a multiplex and office traffic, so we park away from its entrances.',
             'Two Aqua Line stops. Rainbow station stands on Vishwakarma Road beside the mall, and Noida Sector 76 is the next stop south.',
-            'School buses. Indraprastha Global School has its campus in the sector, so we keep its gate clear at school times.',
           ],
         },
       ],

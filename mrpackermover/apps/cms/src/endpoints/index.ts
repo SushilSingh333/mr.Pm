@@ -7,6 +7,7 @@ import { contactEndpoint } from './contact.js';
 import { routeDistanceEndpoint } from './route-distance.js';
 import { leadWebhookEndpoint } from './lead-webhook.js';
 import { accountEndpoints } from './account.js';
+import { leadAlertEndpoints } from './lead-alerts.js';
 
 /**
  * Public Node endpoints served by the origin (Payload/Next), mounted under `/api`:
@@ -20,6 +21,7 @@ import { accountEndpoints } from './account.js';
  *
  * Plus one staff-only route, mounted here because it shares the same plumbing:
  *   GET  /api/route-distance → driving km between two places, for the proposal editor
+ *   /api/lead-alerts/*  → push alerts for new leads on staff phones (lead-alerts.ts)
  *
  * These replace the former Cloudflare Pages Functions now that the origin is a
  * single DigitalOcean droplet — no Workers, no Hyperdrive.
@@ -33,4 +35,5 @@ export const publicEndpoints: Endpoint[] = [
   routeDistanceEndpoint,
   leadWebhookEndpoint,
   ...accountEndpoints,
+  ...leadAlertEndpoints,
 ];

@@ -75,6 +75,20 @@ import { gurgaonSector56 } from './localities/gurgaon--golf-course-extension-roa
 import { gurgaonSector109 } from './localities/gurgaon--dwarka-expressway--sector-109-gurgaon.js';
 import { greaterNoidaTechzone4 } from './localities/greater-noida--greater-noida-west--techzone-4.js';
 import { greaterNoidaWestSector1 } from './localities/greater-noida--greater-noida-west--sector-1-greater-noida-west.js';
+import { delhiVikaspuri } from './localities/delhi--vikaspuri.js';
+import { delhiVasantKunjSectorB } from './localities/delhi--vasant-kunj--vasant-kunj-sector-b.js';
+import { delhiSaritaVihar } from './localities/delhi--sarita-vihar.js';
+import { delhiVasantVihar } from './localities/delhi--vasant-vihar.js';
+import { delhiChittaranjanPark } from './localities/delhi--chittaranjan-park.js';
+import { delhiPaschimVihar } from './localities/delhi--paschim-vihar.js';
+import { delhiShalimarBagh } from './localities/delhi--shalimar-bagh.js';
+import { delhiAshokVihar } from './localities/delhi--ashok-vihar.js';
+import { delhiRajouriGarden } from './localities/delhi--rajouri-garden.js';
+import { gurgaonSector82 } from './localities/gurgaon--sector-82-gurgaon.js';
+import { gurgaonSector65 } from './localities/gurgaon--golf-course-extension-road--sector-65-gurgaon.js';
+import { faridabadSector82 } from './localities/faridabad--greater-faridabad--sector-82-faridabad.js';
+import { ghaziabadRajendraNagarSector5 } from './localities/ghaziabad--rajendra-nagar--sector-5.js';
+import { greaterNoidaZeta1 } from './localities/greater-noida--zeta-1.js';
 import { noidaSector63 } from './localities/noida--sector-63.js';
 import { greaterNoidaAlpha } from './localities/greater-noida--alpha.js';
 import { greaterNoidaBeta } from './localities/greater-noida--beta.js';
@@ -254,6 +268,21 @@ export const LOCALITY_PAGES: Record<string, GeoPage> = {
   'gurgaon/dwarka-expressway/sector-109-gurgaon': gurgaonSector109,
   'greater-noida/greater-noida-west/techzone-4': greaterNoidaTechzone4,
   'greater-noida/greater-noida-west/sector-1-greater-noida-west': greaterNoidaWestSector1,
+  'delhi/vikaspuri': delhiVikaspuri,
+  // Fourth round (21 Nov 2026): more Delhi colonies and the best remaining sectors, daily queue.
+  'delhi/vasant-kunj/vasant-kunj-sector-b': delhiVasantKunjSectorB,
+  'delhi/sarita-vihar': delhiSaritaVihar,
+  'delhi/vasant-vihar': delhiVasantVihar,
+  'delhi/chittaranjan-park': delhiChittaranjanPark,
+  'delhi/paschim-vihar': delhiPaschimVihar,
+  'delhi/shalimar-bagh': delhiShalimarBagh,
+  'delhi/ashok-vihar': delhiAshokVihar,
+  'delhi/rajouri-garden': delhiRajouriGarden,
+  'gurgaon/sector-82-gurgaon': gurgaonSector82,
+  'gurgaon/golf-course-extension-road/sector-65-gurgaon': gurgaonSector65,
+  'faridabad/greater-faridabad/sector-82-faridabad': faridabadSector82,
+  'ghaziabad/rajendra-nagar/rajendra-nagar-sector-5': ghaziabadRajendraNagarSector5,
+  'greater-noida/zeta-1': greaterNoidaZeta1,
   'noida/sector-63': noidaSector63,
   'greater-noida/alpha': greaterNoidaAlpha,
   'greater-noida/beta': greaterNoidaBeta,

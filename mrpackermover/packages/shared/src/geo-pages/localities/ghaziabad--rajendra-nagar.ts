@@ -60,7 +60,7 @@ export const ghaziabadRajendraNagar: GeoPage = {
           kind: 'list',
           items: [
             'GT Road out front. The Red Line runs above GT Road here, and trucks for Delhi or the older city use it. We time loading so the truck joins GT Road outside rush hours.',
-            'Numbered sectors and blocks. Homes sit in Sector 2, Sector 3 and Sector 4, and Sector 3 is split into numbered blocks. Your sector and block go on the quote so the crew finds the right lane.',
+            'Numbered sectors and blocks. Homes sit in Sectors 2, 3, 4 and 5, and Sector 3 is split into numbered blocks. Your sector and block go on the quote so the crew finds the right lane.',
             'Industry next door. Sahibabad Industrial Area borders the colony. The Raj Bagh and Shyam Park stations sit on its GT Road side.',
             'Metro at hand. Major Mohit Sharma Rajendra Nagar station, near the M4U cinema, is the local stop on the Red Line.',
           ],
@@ -72,7 +72,7 @@ export const ghaziabadRajendraNagar: GeoPage = {
       blocks: [
         {
           kind: 'text',
-          body: 'All three sectors. Sector 3 borders Shalimar Garden, and Sector 4 borders Lajpat Nagar.',
+          body: 'All four sectors. Sector 3 borders Shalimar Garden, Sector 4 borders Lajpat Nagar, and Sector 5 runs along Ganga Banquet Road.',
         },
         {
           kind: 'table',
@@ -92,6 +92,11 @@ export const ghaziabadRajendraNagar: GeoPage = {
               'Sector 4',
               'Homes towards Lajpat Nagar and Shyam Park Extension',
               'Truck spot agreed before the day.',
+            ],
+            [
+              'Sector 5',
+              'Flats on Ganga Banquet Road, near Khaitan Public School',
+              'Loading kept clear of school-run hours.',
             ],
             [
               'Edge on GT Road',

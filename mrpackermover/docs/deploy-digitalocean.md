@@ -125,6 +125,10 @@ PUBLIC_GOOGLE_MAPS_API_KEY=
 GOOGLE_MAPS_API_KEY=
 # CMS admin browser: the address field inside /admin (optional):
 NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=
+# Lead alerts on staff phones (optional; generate once: npx web-push generate-vapid-keys):
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=mailto:support@mrmoverpacker.com
 # Optional until you turn on the spam guard / build automation:
 TURNSTILE_SECRET_KEY=
 BUILD_WEBHOOK_URL=

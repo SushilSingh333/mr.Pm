@@ -188,7 +188,7 @@ export const leadAlertEndpoints: Endpoint[] = [
         headers: {
           'content-type': 'text/javascript; charset=utf-8',
           // Served under /api but works for the admin pages.
-          'service-worker-allowed': '/admin/',
+          'service-worker-allowed': '/admin',
           // Never cached at Cloudflare or in the browser: a fixed worker must reach
           // every phone on its next visit.
           'cache-control': 'no-store',

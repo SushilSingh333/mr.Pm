@@ -29,7 +29,40 @@ type State =
   | 'working';
 
 const SW_URL = '/api/lead-alerts/sw.js';
-const SW_SCOPE = '/admin/';
+/**
+ * '/admin', not '/admin/': the dashboard's own address is /admin, and a worker scoped to
+ * '/admin/' does not cover it - which left the switch stuck on "…" there, waiting for a
+ * worker that would never take charge of the page.
+ */
+const SW_SCOPE = '/admin';
+
+/** The worker, registered and ACTIVE - push can only subscribe once it is. */
+async function activeRegistration(): Promise<ServiceWorkerRegistration> {
+  // An earlier version registered for '/admin/'. Drop it so one worker owns the admin.
+  for (const old of await navigator.serviceWorker.getRegistrations()) {
+    if (old.scope.endsWith('/admin/')) await old.unregister().catch(() => false);
+  }
+  const reg = await navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE });
+  if (reg.active) return reg;
+  const worker = reg.installing ?? reg.waiting;
+  if (worker) {
+    await new Promise<void>((resolve, reject) => {
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'activated') resolve();
+        if (worker.state === 'redundant') reject(new Error('worker failed to install'));
+      });
+    });
+  }
+  return reg;
+}
+
+/** Give up after `ms` rather than leave the switch spinning. */
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timed out')), ms)),
+  ]);
+}
 
 function base64UrlToBytes(base64: string): Uint8Array {
   const padding = '='.repeat((4 - (base64.length % 4)) % 4);
@@ -93,7 +126,7 @@ export function LeadAlerts(): React.JSX.Element | null {
       if (!cancelled) setKey(info.publicKey);
       if (Notification.permission === 'denied') return set('blocked');
 
-      const reg = await navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE });
+      const reg = await activeRegistration();
       const sub = await reg.pushManager.getSubscription();
       if (sub && Notification.permission === 'granted') {
         await post('/api/lead-alerts/subscribe', { ...sub.toJSON(), confirm: false }).catch(
@@ -138,7 +171,16 @@ export function LeadAlerts(): React.JSX.Element | null {
     const was = state;
     setState('working');
     try {
-      const reg = await navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE });
+      // Asked first, straight from the tap: some phones only show the "Allow" prompt
+      // when it is requested directly in response to the person's touch.
+      if (was === 'off') {
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          setState(permission === 'denied' ? 'blocked' : 'off');
+          return;
+        }
+      }
+      const reg = await withTimeout(activeRegistration(), 20000);
       if (was === 'on') {
         const sub = await reg.pushManager.getSubscription();
         if (sub) {
@@ -149,24 +191,23 @@ export function LeadAlerts(): React.JSX.Element | null {
         return;
       }
 
-      const permission = await Notification.requestPermission();
-      if (permission !== 'granted') {
-        setState(permission === 'denied' ? 'blocked' : 'off');
-        return;
-      }
-      await navigator.serviceWorker.ready;
-      const sub =
-        (await reg.pushManager.getSubscription()) ??
-        (await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: base64UrlToBytes(key) as BufferSource,
-        }));
+      const sub = await withTimeout(
+        (async () =>
+          (await reg.pushManager.getSubscription()) ??
+          (await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: base64UrlToBytes(key) as BufferSource,
+          })))(),
+        20000,
+      );
       const res = await post('/api/lead-alerts/subscribe', sub.toJSON());
-      if (!res.ok) throw new Error(`subscribe ${res.status}`);
+      if (!res.ok) throw new Error(`the server said ${res.status}`);
       setState('on');
-    } catch {
+    } catch (error) {
       setState(was);
-      window.alert('Lead alerts could not be turned on just now. Please try again.');
+      // The reason, in a sentence: it is what someone reads out when they ask for help.
+      const why = error instanceof Error ? error.message : String(error);
+      window.alert(`Lead alerts could not be turned on (${why}). Please try again.`);
     }
   }, [key, state]);
 

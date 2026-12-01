@@ -417,7 +417,7 @@ try {
   check(
     'the service worker is served for /admin, never cached',
     sw.status === 200 &&
-      sw.headers.get('service-worker-allowed') === '/admin/' &&
+      sw.headers.get('service-worker-allowed') === '/admin' &&
       (sw.headers.get('cache-control') ?? '').includes('no-store') &&
       (await sw.text()).includes("addEventListener('push'"),
   );

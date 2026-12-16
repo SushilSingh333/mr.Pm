@@ -64,6 +64,7 @@ import { AdminTheme as AdminTheme_219a1cb542fda7a3252be3f39ef7ac65 } from '../..
 import { ReminderProvider as ReminderProvider_93c0ed09c42d8649f227fe8706c4cf33 } from '../../../components/dashboard/ImproveReminder'
 import { Dashboard as Dashboard_7924645a622bedd19f62843d924c0df8 } from '../../../components/dashboard/Dashboard'
 import { CalendarView as CalendarView_410806472acaaade49f6caef67712714 } from '../../../components/calendar/CalendarView'
+import { PartnerDesk as PartnerDesk_f9d39de31cd1abe56b0e182e98064c4a } from '../../../components/partners/PartnerDesk'
 import { CollectionCards as CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1 } from '@payloadcms/next/rsc'
 
 /** @type import('payload').ImportMap */
@@ -134,5 +135,6 @@ export const importMap = {
   "/components/dashboard/ImproveReminder#ReminderProvider": ReminderProvider_93c0ed09c42d8649f227fe8706c4cf33,
   "/components/dashboard/Dashboard#Dashboard": Dashboard_7924645a622bedd19f62843d924c0df8,
   "/components/calendar/CalendarView#CalendarView": CalendarView_410806472acaaade49f6caef67712714,
+  "/components/partners/PartnerDesk#PartnerDesk": PartnerDesk_f9d39de31cd1abe56b0e182e98064c4a,
   "@payloadcms/next/rsc#CollectionCards": CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1
 }

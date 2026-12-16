@@ -90,6 +90,19 @@ export interface Config {
     'login-events': LoginEvent;
     'operating-bases': OperatingBase;
     users: User;
+    partners: Partner;
+    'partner-files': PartnerFile;
+    'lead-packages': LeadPackage;
+    'partner-subscriptions': PartnerSubscription;
+    'lead-allocations': LeadAllocation;
+    'partner-tickets': PartnerTicket;
+    'partner-complaints': PartnerComplaint;
+    'partner-feedback': PartnerFeedback;
+    'partner-referrals': PartnerReferral;
+    'partner-lead-requests': PartnerLeadRequest;
+    'partner-notifications': PartnerNotification;
+    'partner-devices': PartnerDevice;
+    'partner-ledger': PartnerLedger;
     'payload-kv': PayloadKv;
     'payload-locked-documents': PayloadLockedDocument;
     'payload-preferences': PayloadPreference;
@@ -100,8 +113,17 @@ export interface Config {
       sublocations: 'locations';
       servicePages: 'city-service-pages';
     };
+    leads: {
+      partnerAllocations: 'lead-allocations';
+    };
     customers: {
       leads: 'leads';
+    };
+    partners: {
+      files: 'partner-files';
+      subscriptions: 'partner-subscriptions';
+      complaints: 'partner-complaints';
+      referralsMade: 'partner-referrals';
     };
   };
   collectionsSelect: {
@@ -128,6 +150,19 @@ export interface Config {
     'login-events': LoginEventsSelect<false> | LoginEventsSelect<true>;
     'operating-bases': OperatingBasesSelect<false> | OperatingBasesSelect<true>;
     users: UsersSelect<false> | UsersSelect<true>;
+    partners: PartnersSelect<false> | PartnersSelect<true>;
+    'partner-files': PartnerFilesSelect<false> | PartnerFilesSelect<true>;
+    'lead-packages': LeadPackagesSelect<false> | LeadPackagesSelect<true>;
+    'partner-subscriptions': PartnerSubscriptionsSelect<false> | PartnerSubscriptionsSelect<true>;
+    'lead-allocations': LeadAllocationsSelect<false> | LeadAllocationsSelect<true>;
+    'partner-tickets': PartnerTicketsSelect<false> | PartnerTicketsSelect<true>;
+    'partner-complaints': PartnerComplaintsSelect<false> | PartnerComplaintsSelect<true>;
+    'partner-feedback': PartnerFeedbackSelect<false> | PartnerFeedbackSelect<true>;
+    'partner-referrals': PartnerReferralsSelect<false> | PartnerReferralsSelect<true>;
+    'partner-lead-requests': PartnerLeadRequestsSelect<false> | PartnerLeadRequestsSelect<true>;
+    'partner-notifications': PartnerNotificationsSelect<false> | PartnerNotificationsSelect<true>;
+    'partner-devices': PartnerDevicesSelect<false> | PartnerDevicesSelect<true>;
+    'partner-ledger': PartnerLedgerSelect<false> | PartnerLedgerSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
     'payload-preferences': PayloadPreferencesSelect<false> | PayloadPreferencesSelect<true>;
@@ -146,6 +181,7 @@ export interface Config {
     'lead-routing': LeadRouting;
     'sales-messages': SalesMessage;
     'schedule-settings': ScheduleSetting;
+    'partner-marketplace': PartnerMarketplace;
   };
   globalsSelect: {
     'org-profile': OrgProfileSelect<false> | OrgProfileSelect<true>;
@@ -156,6 +192,7 @@ export interface Config {
     'lead-routing': LeadRoutingSelect<false> | LeadRoutingSelect<true>;
     'sales-messages': SalesMessagesSelect<false> | SalesMessagesSelect<true>;
     'schedule-settings': ScheduleSettingsSelect<false> | ScheduleSettingsSelect<true>;
+    'partner-marketplace': PartnerMarketplaceSelect<false> | PartnerMarketplaceSelect<true>;
   };
   locale: null;
   widgets: {
@@ -1438,6 +1475,45 @@ export interface Lead {
    * The website account this request came from.
    */
   customer?: (number | null) | Customer;
+  /**
+   * City the move starts in. Filled from the pickup address; correct it if wrong.
+   */
+  pickupCity?: (number | null) | Location;
+  /**
+   * City the move ends in, when given.
+   */
+  dropCity?: (number | null) | Location;
+  /**
+   * Local or intercity home move, office, vehicle…
+   */
+  moveKind?:
+    | (
+        | 'local-household'
+        | 'intercity-household'
+        | 'office'
+        | 'vehicle'
+        | 'labour-only'
+        | 'single-item'
+        | 'international'
+        | 'other'
+      )
+    | null;
+  classifiedBy?: ('auto' | 'staff') | null;
+  /**
+   * Automatic follows Partner marketplace → Selling. Or keep this lead for our team only, or give it to partners now.
+   */
+  marketMode?: ('auto' | 'hold' | 'sell-now') | null;
+  marketOptOut?: boolean | null;
+  marketStatus?: ('not-checked' | 'kept' | 'not-sellable' | 'offered' | 'unsold' | 'held') | null;
+  marketReason?: string | null;
+  marketRule?: string | null;
+  marketKeep?: string | null;
+  marketCheckedAt?: string | null;
+  partnerAllocations?: {
+    docs?: (number | LeadAllocation)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
   status:
     | 'new'
     | 'assigned'
@@ -1560,6 +1636,523 @@ export interface Customer {
   lockedUntil?: string | null;
   passwordChangedAt?: string | null;
   passwordChangedBy?: (number | null) | User;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Every lead given to a partner. Create one to give a lead by hand; set Status to "Taken back" to take it back.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "lead-allocations".
+ */
+export interface LeadAllocation {
+  id: number;
+  lead: number | Lead;
+  partner: number | Partner;
+  /**
+   * The package paying for it. Leave empty: the best one is chosen.
+   */
+  subscription?: (number | null) | PartnerSubscription;
+  /**
+   * Give it free (goodwill, trial): not taken from a package.
+   */
+  free?: boolean | null;
+  stage?: ('new' | 'contacted' | 'not-reachable' | 'follow-up' | 'quoted' | 'scheduled' | 'won' | 'lost') | null;
+  dueAt?: string | null;
+  /**
+   * ₹
+   */
+  quoteAmount?: number | null;
+  lostReason?: ('price' | 'chose-other' | 'postponed' | 'not-interested' | 'no-response' | 'other') | null;
+  /**
+   * The partner's notes.
+   */
+  notes?:
+    | {
+        body: string;
+        at?: string | null;
+        id?: string | null;
+      }[]
+    | null;
+  viewedAt?: string | null;
+  firstContactAt?: string | null;
+  /**
+   * Call attempts, counted at most once every 15 minutes.
+   */
+  contactCount?: number | null;
+  lastContactAt?: string | null;
+  /**
+   * Filled when the partner reports a problem with the lead.
+   */
+  badLead?: {
+    reason?: ('wrong-number' | 'duplicate' | 'fake' | 'never-asked' | 'already-moved' | 'wrong-details') | null;
+    /**
+     * Credited returns the lead to their package.
+     */
+    decision?: ('pending' | 'credited' | 'rejected') | null;
+    /**
+     * The partner's explanation.
+     */
+    note?: string | null;
+    /**
+     * Why (shown to the partner).
+     */
+    decisionNote?: string | null;
+    reportedAt?: string | null;
+    decidedAt?: string | null;
+    decidedBy?: (number | null) | User;
+    autoDecided?: boolean | null;
+  };
+  /**
+   * Taken back: the partner loses access; the lead returns to their package.
+   */
+  status: 'active' | 'revoked';
+  /**
+   * Shown to the partner.
+   */
+  revokeReason?: string | null;
+  source?: ('rule' | 'admin' | 'free') | null;
+  /**
+   * Which rule sold it.
+   */
+  ruleName?: string | null;
+  /**
+   * Why this partner was chosen.
+   */
+  why?: string | null;
+  givenBy?: (number | null) | User;
+  deliveredAt?: string | null;
+  slot?: number | null;
+  revokedAt?: string | null;
+  revokedBy?: (number | null) | User;
+  customerPhone?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Movers who buy our spare leads through the partner app. Check their documents, then set the status to Verified.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partners".
+ */
+export interface Partner {
+  id: number;
+  businessName: string;
+  ownerName: string;
+  phone: string;
+  email?: string | null;
+  address?: string | null;
+  /**
+   * Where the business is based.
+   */
+  city?: (number | null) | Location;
+  yearsInBusiness?: number | null;
+  teamSize?: number | null;
+  /**
+   * Cities they take moves from. Leads are matched on these.
+   */
+  serviceCities?: (number | Location)[] | null;
+  /**
+   * Kinds of move they do.
+   */
+  moveKinds?:
+    | (
+        | 'local-household'
+        | 'intercity-household'
+        | 'office'
+        | 'vehicle'
+        | 'labour-only'
+        | 'single-item'
+        | 'international'
+      )[]
+    | null;
+  about?: string | null;
+  gstNumber?: string | null;
+  panNumber?: string | null;
+  /**
+   * Documents and files this partner uploaded.
+   */
+  files?: {
+    docs?: (number | PartnerFile)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  /**
+   * Packages bought.
+   */
+  subscriptions?: {
+    docs?: (number | PartnerSubscription)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  /**
+   * Customer complaints about this partner.
+   */
+  complaints?: {
+    docs?: (number | PartnerComplaint)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  referralsMade?: {
+    docs?: (number | PartnerReferral)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  /**
+   * Set by the partner in the app. Remove it here if it is not suitable.
+   */
+  photo?: (number | null) | PartnerFile;
+  /**
+   * Only Verified partners receive leads.
+   */
+  status: 'pending' | 'under-review' | 'verified' | 'suspended' | 'rejected';
+  /**
+   * Shown to the partner.
+   */
+  rejectionReason?: string | null;
+  /**
+   * Shown in the app with a Call button.
+   */
+  relationshipManager?: (number | null) | User;
+  /**
+   * Number the partner calls their manager on.
+   */
+  relationshipManagerPhone?: string | null;
+  /**
+   * The partner paused new leads (holiday, busy).
+   */
+  paused?: boolean | null;
+  /**
+   * Most leads per day the partner wants. Empty = no limit.
+   */
+  dailyLeadCap?: number | null;
+  /**
+   * Admin: type a new password to reset it. Signs the partner out of the app everywhere.
+   */
+  newPassword?: string | null;
+  /**
+   * Sign this partner out of every phone.
+   */
+  signOutEverywhere?: boolean | null;
+  verifiedAt?: string | null;
+  verifiedBy?: (number | null) | User;
+  /**
+   * Their Refer a friend code.
+   */
+  referralCode?: string | null;
+  /**
+   * Joined with this partner’s code.
+   */
+  referredBy?: (number | null) | Partner;
+  agreementVersion?: string | null;
+  agreementAcceptedAt?: string | null;
+  lastLoginAt?: string | null;
+  passwordHash?: string | null;
+  sessionVersion?: number | null;
+  failedLogins?: number | null;
+  lockedUntil?: string | null;
+  passwordChangedAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Documents and screenshots partners uploaded. Approve or reject each KYC document.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-files".
+ */
+export interface PartnerFile {
+  id: number;
+  partner: number | Partner;
+  kind:
+    | 'aadhaar'
+    | 'pan'
+    | 'bank-proof'
+    | 'gst'
+    | 'business-proof'
+    | 'photo'
+    | 'logo'
+    | 'payment-proof'
+    | 'ticket-attachment'
+    | 'profile-photo'
+    | 'complaint-attachment';
+  /**
+   * For KYC documents: approve or reject after checking.
+   */
+  status?: ('submitted' | 'approved' | 'rejected') | null;
+  /**
+   * Shown to the partner when rejected.
+   */
+  reviewNote?: string | null;
+  reviewedBy?: (number | null) | User;
+  reviewedAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+  url?: string | null;
+  thumbnailURL?: string | null;
+  filename?: string | null;
+  mimeType?: string | null;
+  filesize?: number | null;
+  width?: number | null;
+  height?: number | null;
+  focalX?: number | null;
+  focalY?: number | null;
+}
+/**
+ * Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-subscriptions".
+ */
+export interface PartnerSubscription {
+  id: number;
+  orderNumber?: string | null;
+  partner: number | Partner;
+  package?: (number | null) | LeadPackage;
+  packageName: string;
+  tier?: ('starter' | 'standard' | 'pro') | null;
+  moveKinds?:
+    | (
+        | 'local-household'
+        | 'intercity-household'
+        | 'office'
+        | 'vehicle'
+        | 'labour-only'
+        | 'single-item'
+        | 'international'
+        | 'other'
+      )[]
+    | null;
+  cities?: (number | Location)[] | null;
+  leadCount: number;
+  validityDays: number;
+  maxPerDay?: number | null;
+  badLeadAllowancePct?: number | null;
+  /**
+   * ₹ before GST
+   */
+  price: number;
+  /**
+   * GST %
+   */
+  gstRate?: number | null;
+  /**
+   * ₹
+   */
+  gstAmount?: number | null;
+  /**
+   * ₹ to pay
+   */
+  total: number;
+  /**
+   * What the partner sent after paying.
+   */
+  payment?: {
+    method?: ('upi' | 'bank-transfer' | 'cash' | 'other') | null;
+    utr?: string | null;
+    /**
+     * ₹ the partner says they paid
+     */
+    paidAmount?: number | null;
+    /**
+     * Payment screenshot.
+     */
+    proof?: (number | null) | PartnerFile;
+    submittedAt?: string | null;
+  };
+  /**
+   * Internal note (not shown to the partner).
+   */
+  staffNote?: string | null;
+  /**
+   * Set to Active to approve the payment.
+   */
+  status: 'awaiting-payment' | 'payment-submitted' | 'active' | 'exhausted' | 'expired' | 'rejected' | 'cancelled';
+  /**
+   * Why the payment could not be confirmed. Shown to the partner.
+   */
+  rejectionNote?: string | null;
+  startsAt?: string | null;
+  /**
+   * Staff may extend it.
+   */
+  endsAt?: string | null;
+  leadsTotal?: number | null;
+  /**
+   * Kept up to date automatically.
+   */
+  leadsDelivered?: number | null;
+  /**
+   * Bad leads returned.
+   */
+  leadsCredited?: number | null;
+  /**
+   * Staff: add (or remove) leads by hand, e.g. goodwill.
+   */
+  extraLeads?: number | null;
+  approvedBy?: (number | null) | User;
+  approvedAt?: string | null;
+  reminded?: ('7-days' | '2-days' | 'ended')[] | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * The packages partners can buy in the app.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "lead-packages".
+ */
+export interface LeadPackage {
+  id: number;
+  name: string;
+  tier: 'starter' | 'standard' | 'pro';
+  description?: string | null;
+  /**
+   * Kinds of move this package gives leads for.
+   */
+  moveKinds: (
+    'local-household' | 'intercity-household' | 'office' | 'vehicle' | 'labour-only' | 'single-item' | 'international'
+  )[];
+  /**
+   * Cities it is sold in (a lead counts when it starts in one of them).
+   */
+  cities: (number | Location)[];
+  /**
+   * Leads included
+   */
+  leadCount: number;
+  /**
+   * Days to use them
+   */
+  validityDays: number;
+  /**
+   * ₹, before GST
+   */
+  price: number;
+  /**
+   * GST %
+   */
+  gstRate: number;
+  /**
+   * Optional: most leads per day from this package
+   */
+  maxPerDay?: number | null;
+  /**
+   * Most bad-lead credits, as % of the leads
+   */
+  badLeadAllowancePct?: number | null;
+  /**
+   * Short points shown on the package card.
+   */
+  highlights?:
+    | {
+        text: string;
+        id?: string | null;
+      }[]
+    | null;
+  /**
+   * Only active packages are shown in the app.
+   */
+  active?: boolean | null;
+  /**
+   * Lower shows first.
+   */
+  sortOrder?: number | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * A customer complained about a partner? Create it here: the partner is told in the app and replies. Read the reply under "Replies", then set the status to Resolved or Not upheld and write the outcome.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-complaints".
+ */
+export interface PartnerComplaint {
+  id: number;
+  partner: number | Partner;
+  /**
+   * Optional. Pick the partner first; fills in the customer.
+   */
+  allocation?: (number | null) | LeadAllocation;
+  customerName?: string | null;
+  /**
+   * For our team only.
+   */
+  customerPhone?: string | null;
+  category: 'no-show' | 'late' | 'damage' | 'overcharging' | 'advance-no-service' | 'behaviour' | 'other';
+  source?: ('phone' | 'website' | 'whatsapp' | 'email' | 'review' | 'other') | null;
+  /**
+   * The partner sees this as the title.
+   */
+  summary: string;
+  /**
+   * Shown to the partner.
+   */
+  details: string;
+  /**
+   * The partner’s replies appear here. Add a row to ask them something or tell them more (they get a notification).
+   */
+  messages?:
+    | {
+        body: string;
+        from?: ('partner' | 'staff') | null;
+        authorName?: string | null;
+        at?: string | null;
+        /**
+         * Photo the partner sent.
+         */
+        attachment?: (number | null) | PartnerFile;
+        id?: string | null;
+      }[]
+    | null;
+  /**
+   * What was decided (refund agreed, customer satisfied, not the partner’s fault...). Needed to close; shown to the partner.
+   */
+  resolution?: string | null;
+  /**
+   * For our team only. Never shown to the partner.
+   */
+  internalNote?: string | null;
+  /**
+   * Close as Resolved or Not upheld once you have the partner’s side.
+   */
+  status: 'open' | 'partner-replied' | 'resolved' | 'dismissed';
+  /**
+   * The partner sees this deadline. 48 hours unless you change it.
+   */
+  replyBy?: string | null;
+  /**
+   * Who on our team follows it up.
+   */
+  assignedTo?: (number | null) | User;
+  partnerRepliedAt?: string | null;
+  resolvedAt?: string | null;
+  resolvedBy?: (number | null) | User;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Movers who joined with another partner’s code. The reward is added automatically when the new mover’s first package payment is approved. Looks fake? Set "Not rewarded" before then.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-referrals".
+ */
+export interface PartnerReferral {
+  id: number;
+  title?: string | null;
+  referrer?: (number | null) | Partner;
+  referred?: (number | null) | Partner;
+  code?: string | null;
+  /**
+   * For our team only.
+   */
+  rejectReason?: string | null;
+  status: 'joined' | 'reward-pending' | 'rewarded' | 'rejected';
+  rewardLeads?: number | null;
+  rewardSubscription?: (number | null) | PartnerSubscription;
+  welcomeLeads?: number | null;
+  qualifiedAt?: string | null;
+  rewardedAt?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1734,6 +2327,176 @@ export interface OperatingBase {
   createdAt: string;
 }
 /**
+ * Support requests from partners. Reply by adding a message at the bottom.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-tickets".
+ */
+export interface PartnerTicket {
+  id: number;
+  partner: number | Partner;
+  category: 'package' | 'payment' | 'lead-quality' | 'app' | 'account' | 'documents' | 'other';
+  subject: string;
+  relatedSubscription?: (number | null) | PartnerSubscription;
+  relatedAllocation?: (number | null) | LeadAllocation;
+  /**
+   * The conversation. Add a row to reply.
+   */
+  messages?:
+    | {
+        body: string;
+        from?: ('partner' | 'staff') | null;
+        authorName?: string | null;
+        at?: string | null;
+        attachment?: (number | null) | PartnerFile;
+        id?: string | null;
+      }[]
+    | null;
+  status: 'open' | 'in-progress' | 'waiting-on-partner' | 'resolved' | 'closed';
+  assignedTo?: (number | null) | User;
+  firstResponseAt?: string | null;
+  resolvedAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Sent by partners from the app. Tick "Reviewed" once read. The questions are set in Partner marketplace → App feedback.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-feedback".
+ */
+export interface PartnerFeedback {
+  id: number;
+  title?: string | null;
+  partner?: (number | null) | Partner;
+  rating?: number | null;
+  answers?:
+    | {
+        question?: string | null;
+        answer?: string | null;
+        id?: string | null;
+      }[]
+    | null;
+  comment?: string | null;
+  reviewed?: boolean | null;
+  /**
+   * What we did about it (not shown to the partner).
+   */
+  staffNote?: string | null;
+  appVersion?: string | null;
+  platform?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Partners asking for more leads in some cities. Call them back (a bigger package, or keep fewer leads for us in that city: Partner marketplace → Selling), then set the status. Your reply is shown in their app.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-lead-requests".
+ */
+export interface PartnerLeadRequest {
+  id: number;
+  title?: string | null;
+  partner?: (number | null) | Partner;
+  leadsPerWeek?: number | null;
+  cities?: (number | Location)[] | null;
+  moveKinds?:
+    | (
+        | 'local-household'
+        | 'intercity-household'
+        | 'office'
+        | 'vehicle'
+        | 'labour-only'
+        | 'single-item'
+        | 'international'
+      )[]
+    | null;
+  note?: string | null;
+  /**
+   * Shown in their app (they get a notification when you save).
+   */
+  reply?: string | null;
+  status: 'new' | 'in-touch' | 'done';
+  /**
+   * For our team only.
+   */
+  staffNote?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-notifications".
+ */
+export interface PartnerNotification {
+  id: number;
+  partner: number | Partner;
+  type:
+    | 'new-lead'
+    | 'lead-taken-back'
+    | 'payment-approved'
+    | 'payment-rejected'
+    | 'package-ending'
+    | 'package-ended'
+    | 'bad-lead-decided'
+    | 'ticket-reply'
+    | 'account'
+    | 'documents'
+    | 'complaint'
+    | 'complaint-update'
+    | 'referral'
+    | 'lead-request';
+  title: string;
+  body?: string | null;
+  data?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  readAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-devices".
+ */
+export interface PartnerDevice {
+  id: number;
+  partner: number | Partner;
+  platform: 'expo' | 'fcm';
+  token: string;
+  deviceName?: string | null;
+  appVersion?: string | null;
+  lastSeenAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Every lead given, taken back or credited, and every payment. Cannot be edited.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-ledger".
+ */
+export interface PartnerLedger {
+  id: number;
+  partner?: (number | null) | Partner;
+  event: string;
+  lead?: (number | null) | Lead;
+  allocation?: (number | null) | LeadAllocation;
+  subscription?: (number | null) | PartnerSubscription;
+  amount?: number | null;
+  note?: string | null;
+  by?: (number | null) | User;
+  byName?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "payload-kv".
  */
@@ -1848,6 +2611,58 @@ export interface PayloadLockedDocument {
     | ({
         relationTo: 'users';
         value: number | User;
+      } | null)
+    | ({
+        relationTo: 'partners';
+        value: number | Partner;
+      } | null)
+    | ({
+        relationTo: 'partner-files';
+        value: number | PartnerFile;
+      } | null)
+    | ({
+        relationTo: 'lead-packages';
+        value: number | LeadPackage;
+      } | null)
+    | ({
+        relationTo: 'partner-subscriptions';
+        value: number | PartnerSubscription;
+      } | null)
+    | ({
+        relationTo: 'lead-allocations';
+        value: number | LeadAllocation;
+      } | null)
+    | ({
+        relationTo: 'partner-tickets';
+        value: number | PartnerTicket;
+      } | null)
+    | ({
+        relationTo: 'partner-complaints';
+        value: number | PartnerComplaint;
+      } | null)
+    | ({
+        relationTo: 'partner-feedback';
+        value: number | PartnerFeedback;
+      } | null)
+    | ({
+        relationTo: 'partner-referrals';
+        value: number | PartnerReferral;
+      } | null)
+    | ({
+        relationTo: 'partner-lead-requests';
+        value: number | PartnerLeadRequest;
+      } | null)
+    | ({
+        relationTo: 'partner-notifications';
+        value: number | PartnerNotification;
+      } | null)
+    | ({
+        relationTo: 'partner-devices';
+        value: number | PartnerDevice;
+      } | null)
+    | ({
+        relationTo: 'partner-ledger';
+        value: number | PartnerLedger;
       } | null);
   globalSlug?: string | null;
   user: {
@@ -2570,6 +3385,18 @@ export interface LeadsSelect<T extends boolean = true> {
   notes?: T;
   source?: T;
   customer?: T;
+  pickupCity?: T;
+  dropCity?: T;
+  moveKind?: T;
+  classifiedBy?: T;
+  marketMode?: T;
+  marketOptOut?: T;
+  marketStatus?: T;
+  marketReason?: T;
+  marketRule?: T;
+  marketKeep?: T;
+  marketCheckedAt?: T;
+  partnerAllocations?: T;
   status?: T;
   assignedTo?: T;
   dueAt?: T;
@@ -2791,6 +3618,361 @@ export interface UsersSelect<T extends boolean = true> {
         createdAt?: T;
         expiresAt?: T;
       };
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partners_select".
+ */
+export interface PartnersSelect<T extends boolean = true> {
+  businessName?: T;
+  ownerName?: T;
+  phone?: T;
+  email?: T;
+  address?: T;
+  city?: T;
+  yearsInBusiness?: T;
+  teamSize?: T;
+  serviceCities?: T;
+  moveKinds?: T;
+  about?: T;
+  gstNumber?: T;
+  panNumber?: T;
+  files?: T;
+  subscriptions?: T;
+  complaints?: T;
+  referralsMade?: T;
+  photo?: T;
+  status?: T;
+  rejectionReason?: T;
+  relationshipManager?: T;
+  relationshipManagerPhone?: T;
+  paused?: T;
+  dailyLeadCap?: T;
+  newPassword?: T;
+  signOutEverywhere?: T;
+  verifiedAt?: T;
+  verifiedBy?: T;
+  referralCode?: T;
+  referredBy?: T;
+  agreementVersion?: T;
+  agreementAcceptedAt?: T;
+  lastLoginAt?: T;
+  passwordHash?: T;
+  sessionVersion?: T;
+  failedLogins?: T;
+  lockedUntil?: T;
+  passwordChangedAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-files_select".
+ */
+export interface PartnerFilesSelect<T extends boolean = true> {
+  partner?: T;
+  kind?: T;
+  status?: T;
+  reviewNote?: T;
+  reviewedBy?: T;
+  reviewedAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+  url?: T;
+  thumbnailURL?: T;
+  filename?: T;
+  mimeType?: T;
+  filesize?: T;
+  width?: T;
+  height?: T;
+  focalX?: T;
+  focalY?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "lead-packages_select".
+ */
+export interface LeadPackagesSelect<T extends boolean = true> {
+  name?: T;
+  tier?: T;
+  description?: T;
+  moveKinds?: T;
+  cities?: T;
+  leadCount?: T;
+  validityDays?: T;
+  price?: T;
+  gstRate?: T;
+  maxPerDay?: T;
+  badLeadAllowancePct?: T;
+  highlights?:
+    | T
+    | {
+        text?: T;
+        id?: T;
+      };
+  active?: T;
+  sortOrder?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-subscriptions_select".
+ */
+export interface PartnerSubscriptionsSelect<T extends boolean = true> {
+  orderNumber?: T;
+  partner?: T;
+  package?: T;
+  packageName?: T;
+  tier?: T;
+  moveKinds?: T;
+  cities?: T;
+  leadCount?: T;
+  validityDays?: T;
+  maxPerDay?: T;
+  badLeadAllowancePct?: T;
+  price?: T;
+  gstRate?: T;
+  gstAmount?: T;
+  total?: T;
+  payment?:
+    | T
+    | {
+        method?: T;
+        utr?: T;
+        paidAmount?: T;
+        proof?: T;
+        submittedAt?: T;
+      };
+  staffNote?: T;
+  status?: T;
+  rejectionNote?: T;
+  startsAt?: T;
+  endsAt?: T;
+  leadsTotal?: T;
+  leadsDelivered?: T;
+  leadsCredited?: T;
+  extraLeads?: T;
+  approvedBy?: T;
+  approvedAt?: T;
+  reminded?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "lead-allocations_select".
+ */
+export interface LeadAllocationsSelect<T extends boolean = true> {
+  lead?: T;
+  partner?: T;
+  subscription?: T;
+  free?: T;
+  stage?: T;
+  dueAt?: T;
+  quoteAmount?: T;
+  lostReason?: T;
+  notes?:
+    | T
+    | {
+        body?: T;
+        at?: T;
+        id?: T;
+      };
+  viewedAt?: T;
+  firstContactAt?: T;
+  contactCount?: T;
+  lastContactAt?: T;
+  badLead?:
+    | T
+    | {
+        reason?: T;
+        decision?: T;
+        note?: T;
+        decisionNote?: T;
+        reportedAt?: T;
+        decidedAt?: T;
+        decidedBy?: T;
+        autoDecided?: T;
+      };
+  status?: T;
+  revokeReason?: T;
+  source?: T;
+  ruleName?: T;
+  why?: T;
+  givenBy?: T;
+  deliveredAt?: T;
+  slot?: T;
+  revokedAt?: T;
+  revokedBy?: T;
+  customerPhone?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-tickets_select".
+ */
+export interface PartnerTicketsSelect<T extends boolean = true> {
+  partner?: T;
+  category?: T;
+  subject?: T;
+  relatedSubscription?: T;
+  relatedAllocation?: T;
+  messages?:
+    | T
+    | {
+        body?: T;
+        from?: T;
+        authorName?: T;
+        at?: T;
+        attachment?: T;
+        id?: T;
+      };
+  status?: T;
+  assignedTo?: T;
+  firstResponseAt?: T;
+  resolvedAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-complaints_select".
+ */
+export interface PartnerComplaintsSelect<T extends boolean = true> {
+  partner?: T;
+  allocation?: T;
+  customerName?: T;
+  customerPhone?: T;
+  category?: T;
+  source?: T;
+  summary?: T;
+  details?: T;
+  messages?:
+    | T
+    | {
+        body?: T;
+        from?: T;
+        authorName?: T;
+        at?: T;
+        attachment?: T;
+        id?: T;
+      };
+  resolution?: T;
+  internalNote?: T;
+  status?: T;
+  replyBy?: T;
+  assignedTo?: T;
+  partnerRepliedAt?: T;
+  resolvedAt?: T;
+  resolvedBy?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-feedback_select".
+ */
+export interface PartnerFeedbackSelect<T extends boolean = true> {
+  title?: T;
+  partner?: T;
+  rating?: T;
+  answers?:
+    | T
+    | {
+        question?: T;
+        answer?: T;
+        id?: T;
+      };
+  comment?: T;
+  reviewed?: T;
+  staffNote?: T;
+  appVersion?: T;
+  platform?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-referrals_select".
+ */
+export interface PartnerReferralsSelect<T extends boolean = true> {
+  title?: T;
+  referrer?: T;
+  referred?: T;
+  code?: T;
+  rejectReason?: T;
+  status?: T;
+  rewardLeads?: T;
+  rewardSubscription?: T;
+  welcomeLeads?: T;
+  qualifiedAt?: T;
+  rewardedAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-lead-requests_select".
+ */
+export interface PartnerLeadRequestsSelect<T extends boolean = true> {
+  title?: T;
+  partner?: T;
+  leadsPerWeek?: T;
+  cities?: T;
+  moveKinds?: T;
+  note?: T;
+  reply?: T;
+  status?: T;
+  staffNote?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-notifications_select".
+ */
+export interface PartnerNotificationsSelect<T extends boolean = true> {
+  partner?: T;
+  type?: T;
+  title?: T;
+  body?: T;
+  data?: T;
+  readAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-devices_select".
+ */
+export interface PartnerDevicesSelect<T extends boolean = true> {
+  partner?: T;
+  platform?: T;
+  token?: T;
+  deviceName?: T;
+  appVersion?: T;
+  lastSeenAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-ledger_select".
+ */
+export interface PartnerLedgerSelect<T extends boolean = true> {
+  partner?: T;
+  event?: T;
+  lead?: T;
+  allocation?: T;
+  subscription?: T;
+  amount?: T;
+  note?: T;
+  by?: T;
+  byName?: T;
+  updatedAt?: T;
+  createdAt?: T;
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
@@ -3275,6 +4457,135 @@ export interface ScheduleSetting {
   createdAt?: string | null;
 }
 /**
+ * Which leads we keep and which go to partners, payment details, support, referrals and app feedback.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-marketplace".
+ */
+export interface PartnerMarketplace {
+  id: number;
+  /**
+   * Master switch. Off = no lead goes to partners by itself (you can still give one by hand).
+   */
+  enabled?: boolean | null;
+  /**
+   * Each row: which leads stay with our team. Leave a box empty for "any". Example: City = Noida, How many a day = 20 → the first 20 Noida leads each day are ours, the 21st onwards go to partners. Or Connection = IVR with no number → every IVR lead is ours.
+   */
+  keepRules?:
+    | {
+        /**
+         * Empty = any city.
+         */
+        cities?: (number | Location)[] | null;
+        /**
+         * Empty = keep all of them. Counts reset at midnight.
+         */
+        dailyLimit?: number | null;
+        /**
+         * Empty = any.
+         */
+        sources?: ('quote-form' | 'price-check' | 'facebook-ad' | 'webhook')[] | null;
+        /**
+         * Part of a connection name in Settings → Integrations (IVR, a Facebook form…).
+         */
+        connection?: string | null;
+        /**
+         * Empty = any.
+         */
+        moveKinds?:
+          | (
+              | 'local-household'
+              | 'intercity-household'
+              | 'office'
+              | 'vehicle'
+              | 'labour-only'
+              | 'single-item'
+              | 'international'
+            )[]
+          | null;
+        name?: string | null;
+        enabled?: boolean | null;
+        id?: string | null;
+      }[]
+    | null;
+  otherLeads?: ('partners' | 'keep') | null;
+  sellLostKept?: boolean | null;
+  /**
+   * Partners per lead (1 or 2).
+   */
+  maxPartnersPerLead?: number | null;
+  /**
+   * Never give a lead older than this (hours).
+   */
+  staleAfterHours?: number | null;
+  /**
+   * Hours a partner has to report a bad lead.
+   */
+  badLeadReportHours?: number | null;
+  neverSellAccountCustomers?: boolean | null;
+  /**
+   * Name the partner sees on the UPI app.
+   */
+  payeeName?: string | null;
+  upiId?: string | null;
+  qrImage?: (number | null) | Media;
+  /**
+   * Account name, number, IFSC, bank (for bank transfer).
+   */
+  bankDetails?: string | null;
+  instructions?: string | null;
+  /**
+   * Unpaid orders are cancelled after this many days.
+   */
+  unpaidOrderDays?: number | null;
+  supportPhone?: string | null;
+  supportWhatsapp?: string | null;
+  supportEmail?: string | null;
+  supportHours?: string | null;
+  /**
+   * Oldest app version allowed (the app asks older ones to update).
+   */
+  minAppVersion?: string | null;
+  /**
+   * Link to the partner agreement page the app shows at sign-up. Leave empty until that page exists.
+   */
+  agreementUrl?: string | null;
+  referralsEnabled?: boolean | null;
+  /**
+   * Free leads the partner who referred gets, per mover who joins and buys.
+   */
+  referralRewardLeads?: number | null;
+  /**
+   * Free leads added to the new mover’s first package (0 = none).
+   */
+  referralWelcomeLeads?: number | null;
+  /**
+   * Where the shared message sends people: the Play Store / App Store link. Needed before switching referrals on.
+   */
+  appLink?: string | null;
+  /**
+   * The text partners share. {code} and {link} are filled in automatically.
+   */
+  referralMessage?: string | null;
+  /**
+   * Shown in the app under "Terms".
+   */
+  referralTerms?: string | null;
+  /**
+   * Shown in this order. Changing a question does not change answers already sent.
+   */
+  feedbackQuestions?:
+    | {
+        question: string;
+        type: 'yes-no' | 'rating' | 'text';
+        required?: boolean | null;
+        id?: string | null;
+      }[]
+    | null;
+  updatedAt?: string | null;
+  createdAt?: string | null;
+}
+/**
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "org-profile_select".
  */
@@ -3567,6 +4878,60 @@ export interface SalesMessagesSelect<T extends boolean = true> {
  */
 export interface ScheduleSettingsSelect<T extends boolean = true> {
   movesPerDay?: T;
+  updatedAt?: T;
+  createdAt?: T;
+  globalType?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-marketplace_select".
+ */
+export interface PartnerMarketplaceSelect<T extends boolean = true> {
+  enabled?: T;
+  keepRules?:
+    | T
+    | {
+        cities?: T;
+        dailyLimit?: T;
+        sources?: T;
+        connection?: T;
+        moveKinds?: T;
+        name?: T;
+        enabled?: T;
+        id?: T;
+      };
+  otherLeads?: T;
+  sellLostKept?: T;
+  maxPartnersPerLead?: T;
+  staleAfterHours?: T;
+  badLeadReportHours?: T;
+  neverSellAccountCustomers?: T;
+  payeeName?: T;
+  upiId?: T;
+  qrImage?: T;
+  bankDetails?: T;
+  instructions?: T;
+  unpaidOrderDays?: T;
+  supportPhone?: T;
+  supportWhatsapp?: T;
+  supportEmail?: T;
+  supportHours?: T;
+  minAppVersion?: T;
+  agreementUrl?: T;
+  referralsEnabled?: T;
+  referralRewardLeads?: T;
+  referralWelcomeLeads?: T;
+  appLink?: T;
+  referralMessage?: T;
+  referralTerms?: T;
+  feedbackQuestions?:
+    | T
+    | {
+        question?: T;
+        type?: T;
+        required?: T;
+        id?: T;
+      };
   updatedAt?: T;
   createdAt?: T;
   globalType?: T;

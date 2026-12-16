@@ -6,6 +6,7 @@ import { MIcon } from '../icons/MIcon.js';
 import { NavRow } from './NavRow.js';
 import { NavDismiss } from './NavDismiss.js';
 import { LeadAlerts } from './LeadAlerts.js';
+import { deskTodos } from '../../partner/desk.js';
 
 /**
  * Sidebar header (admin.components.beforeNavLinks): Create, then Dashboard, Leads, Schedule
@@ -104,7 +105,9 @@ export async function SidebarNav(props: ServerProps): Promise<React.JSX.Element>
   // Content staff cannot read leads at all (access/index.ts), so they get neither row.
   const worksLeads = role !== 'editor' && role !== 'ops';
 
-  const [leads, scheduled, apps, messages] = await Promise.all([
+  // Admins and lead handlers run the partner side.
+  const worksPartners = role === 'admin' || role === 'handler';
+  const [leads, scheduled, apps, messages, partnerJobs] = await Promise.all([
     // "Needs attention" means something different in each chair, and the badge has to
     // match what that person's dashboard puts in front of them:
     //
@@ -124,6 +127,12 @@ export async function SidebarNav(props: ServerProps): Promise<React.JSX.Element>
     salesOnly
       ? Promise.resolve(0)
       : tally(payload, 'contact-messages', user, { status: { equals: 'new' } }),
+    // Everything partners are waiting on us for: the Partner desk's own total.
+    worksPartners && payload
+      ? deskTodos(payload)
+          .then((t) => t.reduce((n, x) => n + x.count, 0))
+          .catch(() => 0)
+      : Promise.resolve(0),
   ]);
 
   // Careers and the contact inbox belong to content staff, not the sales desk, so for the
@@ -220,6 +229,22 @@ export async function SidebarNav(props: ServerProps): Promise<React.JSX.Element>
             activeOn="/admin/calendar"
             title="Booked moves by day"
           />
+          {worksPartners && (
+            <NavRow
+              href="/admin/partner-desk"
+              icon="group"
+              label="Partner desk"
+              count={partnerJobs}
+              strong={partnerJobs > 0}
+              activeOn="/admin/partner-desk"
+              title={
+                partnerJobs > 0
+                  ? `Partner desk - ${partnerJobs} waiting for us`
+                  : 'Partner desk - partners and their leads'
+              }
+              navKey="partner-desk"
+            />
+          )}
           {/* Push alerts for new leads on this phone or laptop - a switch, not a page. */}
           <LeadAlerts />
         </>

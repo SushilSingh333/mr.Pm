@@ -1,0 +1,18 @@
+# systemd timer — runs the partner marketplace sweep every 5 minutes
+# (mrpackermover-partner-tick.service).
+#
+# Install:  sudo bash deploy/install-units.sh
+#           sudo systemctl daemon-reload && sudo systemctl enable --now mrpackermover-partner-tick.timer
+# Next run: systemctl list-timers mrpackermover-partner-tick.timer
+# Stop:     sudo systemctl disable --now mrpackermover-partner-tick.timer
+
+[Unit]
+Description=MrMoverPacker partner marketplace sweep (every 5 minutes)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

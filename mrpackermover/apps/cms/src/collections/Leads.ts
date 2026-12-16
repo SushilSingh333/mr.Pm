@@ -3,6 +3,12 @@ import { DAY_AND_TIME, DAY_ONLY, checkYear } from '../lib/date-display.js';
 import { lostByMeEndpoint } from '../endpoints/lost-by-me.js';
 import { inheritedStage, toSnap } from '../lib/loss-history.js';
 import { alertLeadChange } from '../lib/lead-alerts.js';
+import { leadMarketplaceFields, marketplaceAfterSave } from '../partner/lead-fields.js';
+import {
+  classifyAfterSave,
+  leadClassificationFields,
+  markStaffClassification,
+} from '../fields/lead-classification.js';
 import {
   leadsRead,
   leadsUpdate,
@@ -720,6 +726,7 @@ export const Leads: CollectionConfig = {
 
         return data;
       },
+      markStaffClassification,
     ],
     /**
      * Lead alerts on phones and laptops (lib/lead-alerts.ts): a new lead, a lead handed
@@ -741,6 +748,10 @@ export const Leads: CollectionConfig = {
         });
         return doc;
       },
+      // Pickup city, drop city and kind of move, filled after the save (see the module).
+      classifyAfterSave,
+      // Partner marketplace: the engine looks at the lead shortly after (src/partner).
+      marketplaceAfterSave,
     ],
   },
   fields: [
@@ -1042,6 +1053,11 @@ export const Leads: CollectionConfig = {
         description: 'The website account this request came from.',
       },
     },
+    // Where the move starts and ends, and what kind it is: filled automatically after the
+    // save, used by reports and the partner marketplace (fields/lead-classification.ts).
+    ...leadClassificationFields,
+    // Partner marketplace: Hold / Sell now, what the engine decided, who got it.
+    ...leadMarketplaceFields,
     {
       name: 'status',
       type: 'select',

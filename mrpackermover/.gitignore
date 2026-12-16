@@ -49,3 +49,6 @@ coverage/
 # back to disk here. These are developer test uploads, not source - keep them out of
 # the repo so they can never be pushed or end up in a production image.
 apps/cms/media/
+
+# Partner KYC documents and payment screenshots (private, server disk only)
+apps/cms/private-uploads/

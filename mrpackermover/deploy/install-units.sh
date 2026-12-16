@@ -42,7 +42,7 @@ echo "→ Project root: $PROJECT_ROOT"
 echo "→ Installing units into $UNIT_DEST"
 
 for unit in mrpackermover-cms.service mrpackermover-deploy.service \
-	mrpackermover-release.service mrpackermover-release.timer; do
+	mrpackermover-release.service mrpackermover-release.timer 	mrpackermover-partner-tick.service mrpackermover-partner-tick.timer; do
 	src="$DEPLOY_DIR/$unit"
 	if [ ! -f "$src" ]; then
 		echo "✗ Missing $src" >&2
@@ -58,3 +58,4 @@ echo "✅ Units installed. Now run:"
 echo "     sudo systemctl daemon-reload"
 echo "     sudo systemctl enable --now mrpackermover-cms mrpackermover-deploy"
 echo "     sudo systemctl enable --now mrpackermover-release.timer"
+echo "     sudo systemctl enable --now mrpackermover-partner-tick.timer   # partner marketplace sweep"

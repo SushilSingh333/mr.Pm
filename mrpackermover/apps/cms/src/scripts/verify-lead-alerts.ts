@@ -40,6 +40,7 @@ const PORT = 4443;
 const CUSTOMER = 'Alert Test Customer';
 const EMAILS = ['alerts.handler@example.test', 'alerts.sales@example.test'];
 const PASSWORD = 'AlertPass!2026x';
+const PARTNER_PHONE = '9900000199'; // a test partner, for "partner needs us" alerts
 
 // http_ece is web-push's own dependency: the same code that encrypts, used to decrypt.
 const requireFromWebPush = createRequire(createRequire(import.meta.url).resolve('web-push'));
@@ -163,6 +164,26 @@ await new Promise<void>((r) => server.listen(PORT, '127.0.0.1', r));
 
 /* ── Clean slate ─────────────────────────────────────────────────────────────── */
 async function sweep(): Promise<void> {
+  // The test partner: its tickets and ledger rows first (a partner with history is kept).
+  const partners = await payload.find({
+    collection: 'partners',
+    where: { phone: { equals: PARTNER_PHONE } } as never,
+    overrideAccess: true,
+  });
+  for (const p of partners.docs) {
+    const tickets = await payload.find({
+      collection: 'partner-tickets',
+      where: { partner: { equals: p.id } } as never,
+      overrideAccess: true,
+    });
+    for (const t of tickets.docs)
+      await payload.delete({ collection: 'partner-tickets', id: t.id, overrideAccess: true });
+    const { sql } = await import('@payloadcms/db-postgres');
+    await (
+      payload.db as unknown as { drizzle: { execute: (q: unknown) => Promise<unknown> } }
+    ).drizzle.execute(sql`DELETE FROM partner_ledger WHERE partner_id = ${p.id}`);
+    await payload.delete({ collection: 'partners', id: p.id, overrideAccess: true });
+  }
   const leads = await payload.find({
     collection: 'leads',
     where: { name: { equals: CUSTOMER } } as never,
@@ -391,6 +412,46 @@ try {
       latest.length === 1 &&
       latest[0]!.title === `${CUSTOMER} got in touch again`,
     latest.map((m) => m.title).join(' | ') || `quote status ${again.status}`,
+  );
+
+  /* 3c. A partner needs us: support messages reach the team's phones too */
+  const partnerApi = `${BASE}/api/partner/v1`;
+  const heardBefore = devices.handler.received.length;
+  const signedUp = await fetch(`${partnerApi}/auth/signup`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      businessName: 'Alert Test Movers',
+      ownerName: 'Alert Owner',
+      phone: PARTNER_PHONE,
+      password: 'Partner!2026x',
+      acceptAgreement: true,
+    }),
+  });
+  const partnerToken = ((await signedUp.json()) as { data?: { token?: string } }).data?.token;
+  await fetch(`${partnerApi}/tickets`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${partnerToken}` },
+    body: JSON.stringify({
+      category: 'payment',
+      subject: 'Payment not showing',
+      message: 'I paid at 2 pm, UTR 412345678901.',
+    }),
+  });
+  await wait(2500);
+  const heard = devices.handler.received.slice(heardBefore);
+  check(
+    'a new partner sign-up alerts the team',
+    heard.some((m) => m.title === 'New partner: Alert Test Movers'),
+    heard.map((m) => m.title).join(' | '),
+  );
+  const ticketAlert = heard.find((m) => m.title === 'Partner support: Payment not showing');
+  check(
+    "a partner's support message reaches the team's phones, and opens the ticket",
+    Boolean(ticketAlert) &&
+      /^\/admin\/collections\/partner-tickets\/\d+$/.test(ticketAlert?.url ?? '') &&
+      (ticketAlert?.body ?? '').startsWith('Alert Test Movers: I paid at 2 pm'),
+    heard.map((m) => `${m.title} -> ${m.url}`).join(' | '),
   );
 
   /* 4. Turning alerts off */

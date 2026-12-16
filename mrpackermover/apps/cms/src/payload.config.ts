@@ -1,3 +1,4 @@
+import { partnerCollections, partnerEndpoints, partnerGlobals } from './partner/index.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildConfig } from 'payload';
@@ -82,6 +83,12 @@ export default buildConfig({
           path: '/calendar',
           meta: { title: 'Calendar' },
         },
+        // Running the partner side: what partners are waiting on, and where they want leads.
+        partnerDesk: {
+          Component: '/components/partners/PartnerDesk#PartnerDesk',
+          path: '/partner-desk',
+          meta: { title: 'Partner desk' },
+        },
       },
       beforeNavLinks: ['/components/nav/SidebarNav#SidebarNav'],
       // App-wide violet "Dropify" theme — a provider wraps every admin page (incl. login
@@ -139,6 +146,8 @@ export default buildConfig({
     OperatingBases,
     // System
     Users,
+    // Partner marketplace (src/partner): selling spare leads to verified movers.
+    ...partnerCollections,
   ],
   globals: [
     OrgProfile,
@@ -149,11 +158,12 @@ export default buildConfig({
     LeadRouting,
     SalesMessages,
     ScheduleSettings,
+    ...partnerGlobals,
   ],
 
   // Public JSON endpoints served by the origin (mounted under /api): quote, search,
   // track. On the DigitalOcean origin these replace the old Cloudflare Functions.
-  endpoints: publicEndpoints,
+  endpoints: [...publicEndpoints, ...partnerEndpoints],
 
   // Media uploads → Cloudinary (signed server-side). Images are served from Cloudinary's
   // CDN and resized/format-converted on delivery via URL transforms. Enabled only when

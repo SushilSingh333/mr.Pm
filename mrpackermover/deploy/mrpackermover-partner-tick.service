@@ -1,0 +1,25 @@
+# systemd unit — the partner marketplace's regular sweep (apps/cms/src/partner/engine.ts):
+# sells leads whose waiting time is over, retries leads no partner could take, ends
+# packages past their date, cancels unpaid orders, and sends "package ending" reminders.
+#
+# It asks the running CMS to do it (POST /api/partner-admin/tick), so all lead-giving
+# happens in one process, one lead at a time. Harmless while the marketplace is switched
+# off in the CMS (Partners → Partner marketplace): nothing is sold, packages still expire.
+#
+# Needs PARTNER_TICK_SECRET in the CMS .env (any long random string).
+#
+# Install:  sudo bash deploy/install-units.sh
+#           sudo systemctl daemon-reload && sudo systemctl enable --now mrpackermover-partner-tick.timer
+# Run now:  sudo systemctl start mrpackermover-partner-tick
+# Logs:     journalctl -u mrpackermover-partner-tick
+
+[Unit]
+Description=MrMoverPacker partner marketplace sweep
+After=network.target mrpackermover-cms.service
+
+[Service]
+Type=oneshot
+User=mpm
+EnvironmentFile=/srv/mrpackermover/repo/mrpackermover/apps/cms/.env
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/bin/sh -c 'curl -fsS -m 120 -X POST -H "x-tick-secret: $$PARTNER_TICK_SECRET" "http://127.0.0.1:$${PORT:-3000}/api/partner-admin/tick"'

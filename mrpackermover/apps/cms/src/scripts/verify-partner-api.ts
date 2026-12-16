@@ -1,0 +1,1330 @@
+/**
+ * The partner marketplace, end to end, through the real HTTP API the partner app uses.
+ *
+ * Signs three test movers up, verifies two of them, sells them a package through the QR /
+ * screenshot / approval flow, switches selling on with a test rule, submits a REAL quote
+ * through the website's /api/quote, and checks the lead reaches exactly two partners, never
+ * a third; then works the lead, reports it, takes it back, gives it free, holds another
+ * lead, refuses a repeat customer, runs the sweep, and checks every partner sees only their
+ * own data. Restores the marketplace settings and removes everything it created.
+ *
+ *   PARTNER_PUSH_DISABLED=1 PARTNER_TICK_SECRET=test-tick npx next start -p 3111 -H 127.0.0.1
+ *   PARTNER_TICK_SECRET=test-tick CMS_URL=http://127.0.0.1:3111 npx tsx src/scripts/verify-partner-api.ts
+ */
+import fs from 'node:fs';
+
+const envFile = fs.existsSync('.env') ? fs.readFileSync('.env', 'utf8') : '';
+for (const rawLine of envFile.split('\n')) {
+  const line = rawLine.trim();
+  const eq = line.indexOf('=');
+  if (!line || line.startsWith('#') || eq < 1) continue;
+  const key = line.slice(0, eq).trim();
+  if (!/^[A-Z0-9_]+$/.test(key) || process.env[key] !== undefined) continue;
+  process.env[key] = line
+    .slice(eq + 1)
+    .trim()
+    .replace(/^["']|["']$/g, '');
+}
+
+const BASE = process.env.CMS_URL ?? 'http://localhost:3000';
+const API = `${BASE}/api/partner/v1`;
+const TICK = process.env.PARTNER_TICK_SECRET ?? '';
+const PHONES = ['9900000101', '9900000102', '9900000103', '9900000104'];
+const CUSTOMER = 'Partner Test Customer';
+const DESK_ADMIN = 'partner-desk.admin@example.test';
+const PKG = 'Test Package (verify-partner-api)';
+
+const { FEEDBACK_QUESTIONS_DEFAULT } = await import('../partner/constants.js');
+const { getPayload } = await import('payload');
+const { default: config } = await import('../payload.config.js');
+const payload = await getPayload({ config });
+
+let pass = 0;
+let fail = 0;
+const check = (label: string, ok: boolean, detail = ''): void => {
+  if (ok) pass += 1;
+  else fail += 1;
+  console.info(`  ${ok ? 'PASS' : 'FAIL'}  ${label}${detail ? ` - ${detail}` : ''}`);
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+async function call(
+  method: string,
+  path: string,
+  token?: string | null,
+  json?: unknown,
+): Promise<{ status: number; body: J }> {
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: {
+      ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: json !== undefined ? JSON.stringify(json) : undefined,
+  });
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as J };
+}
+// A 1x1 PNG, for document and payment-proof uploads.
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+async function upload(
+  path: string,
+  token: string,
+  fields: Record<string, unknown>,
+): Promise<{ status: number; body: J }> {
+  const form = new FormData();
+  form.append('file', new Blob([PNG], { type: 'image/png' }), 'doc.png');
+  form.append('_payload', JSON.stringify(fields));
+  const res = await fetch(`${API}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    body: form,
+  });
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as J };
+}
+
+/* ── Clean slate ─────────────────────────────────────────────────────────── */
+async function sweepTestData(): Promise<void> {
+  const partners = (
+    await payload.find({
+      collection: 'partners',
+      where: { phone: { in: PHONES } } as never,
+      limit: 10,
+      depth: 0,
+      overrideAccess: true,
+    })
+  ).docs;
+  const pids = partners.map((p) => p.id);
+  const leads = (
+    await payload.find({
+      collection: 'leads',
+      where: { name: { equals: CUSTOMER } } as never,
+      limit: 50,
+      depth: 0,
+      overrideAccess: true,
+    })
+  ).docs;
+  const lids = leads.map((l) => l.id);
+  const db = (payload.db as unknown as { drizzle: { execute: (q: unknown) => Promise<unknown> } })
+    .drizzle;
+  const { sql } = await import('@payloadcms/db-postgres');
+  if (pids.length || lids.length) {
+    // The ledger is append-only through Payload; the test removes its own rows directly.
+    if (pids.length) await db.execute(sql`DELETE FROM partner_ledger WHERE partner_id IN ${pids}`);
+    if (lids.length) await db.execute(sql`DELETE FROM partner_ledger WHERE lead_id IN ${lids}`);
+    if (pids.length) {
+      await db.execute(
+        sql`DELETE FROM partner_referrals WHERE referrer_id IN ${pids} OR referred_id IN ${pids}`,
+      );
+    }
+  }
+  for (const c of [
+    'partner-complaints',
+    'partner-feedback',
+    'partner-lead-requests',
+    'lead-allocations',
+    'partner-tickets',
+    'partner-notifications',
+    'partner-devices',
+    'partner-subscriptions',
+    'partner-files',
+  ] as const) {
+    if (!pids.length) continue;
+    const rows = (
+      await payload.find({
+        collection: c,
+        where: { partner: { in: pids } } as never,
+        limit: 500,
+        depth: 0,
+        overrideAccess: true,
+      })
+    ).docs;
+    for (const r of rows) await payload.delete({ collection: c, id: r.id, overrideAccess: true });
+  }
+  for (const id of lids) {
+    const a = (
+      await payload.find({
+        collection: 'lead-allocations',
+        where: { lead: { equals: id } } as never,
+        limit: 10,
+        overrideAccess: true,
+      })
+    ).docs;
+    for (const r of a)
+      await payload.delete({ collection: 'lead-allocations', id: r.id, overrideAccess: true });
+    await payload.delete({ collection: 'leads', id, overrideAccess: true });
+  }
+  for (const id of pids) await payload.delete({ collection: 'partners', id, overrideAccess: true });
+  for (const p of (
+    await payload.find({
+      collection: 'lead-packages',
+      where: { name: { equals: PKG } } as never,
+      limit: 5,
+      overrideAccess: true,
+    })
+  ).docs) {
+    await payload.delete({ collection: 'lead-packages', id: p.id, overrideAccess: true });
+  }
+}
+
+const originalSettings = await payload.findGlobal({
+  slug: 'partner-marketplace',
+  depth: 0,
+  overrideAccess: true,
+});
+await sweepTestData();
+
+try {
+  const noida = (
+    await payload.find({
+      collection: 'locations',
+      where: { and: [{ name: { equals: 'Noida' } }, { type: { equals: 'city' } }] } as never,
+      limit: 1,
+      depth: 0,
+      draft: true,
+      overrideAccess: true,
+    })
+  ).docs[0];
+  if (!noida) throw new Error('No Noida city in this database');
+  const admin = (
+    await payload.find({
+      collection: 'users',
+      where: { role: { equals: 'admin' } } as never,
+      limit: 1,
+      depth: 0,
+      overrideAccess: true,
+    })
+  ).docs[0];
+
+  /* 1. Sign-up and sign-in */
+  const bad = await call('POST', '/auth/signup', null, {
+    businessName: 'X',
+    phone: '123',
+    password: 'short',
+  });
+  check(
+    'sign-up checks every field',
+    bad.status === 422 &&
+      Boolean(bad.body.error?.fields?.phone && bad.body.error?.fields?.password),
+  );
+  const tokens: string[] = [];
+  for (const [i, phone] of PHONES.slice(0, 3).entries()) {
+    const r = await call('POST', '/auth/signup', null, {
+      businessName: `Test Movers ${i + 1}`,
+      ownerName: `Owner ${i + 1}`,
+      phone,
+      password: 'Partner!2026x',
+      email: `partner${i + 1}@example.test`,
+      city: noida.id,
+      acceptAgreement: true,
+    });
+    tokens.push(r.body.data?.token ?? '');
+  }
+  check(
+    'three movers sign up and get a token',
+    tokens.every((t) => t.length > 40),
+  );
+  const dup = await call('POST', '/auth/signup', null, {
+    businessName: 'Again',
+    ownerName: 'Again',
+    phone: PHONES[0],
+    password: 'Partner!2026x',
+    acceptAgreement: true,
+  });
+  check('the same phone cannot sign up twice', dup.status === 409);
+  const login = await call('POST', '/auth/login', null, {
+    phone: `+91 ${PHONES[0]}`,
+    password: 'Partner!2026x',
+  });
+  check(
+    'sign-in with phone + password (any format of the number)',
+    login.status === 200 && Boolean(login.body.data?.token),
+  );
+  const [tA, tB, tC] = tokens as [string, string, string];
+  check('no token: refused', (await call('GET', '/me')).status === 401);
+  check(
+    'a forged token: refused',
+    (await call('GET', '/me', `${tA.split('.')[0]}.forged`)).status === 401,
+  );
+  const custLike = await fetch(`${BASE}/api/account/me`, {
+    headers: { authorization: `Bearer ${tA}`, cookie: `mpm_session=${tA}` },
+  });
+  check('a partner token is not a website-customer session', custLike.status === 401);
+
+  /* 2. Profile and documents */
+  for (const t of tokens)
+    await call('PATCH', '/me', t, {
+      serviceCities: [noida.id],
+      moveKinds: ['local-household', 'intercity-household'],
+      address: 'Sector 62, Noida',
+    });
+  const me = await call('GET', '/me', tA);
+  check(
+    'profile shows cities, kinds and what is missing',
+    me.body.data?.serviceCities?.[0]?.name === 'Noida' &&
+      me.body.data?.profileCompletion?.missing?.includes('Aadhaar card'),
+  );
+  for (const kind of ['aadhaar', 'pan', 'bank-proof']) await upload('/me/documents', tA, { kind });
+  const docs = await call('GET', '/me/documents', tA);
+  check(
+    'documents upload; all required in moves the account to review',
+    docs.body.data?.allRequiredSubmitted === true &&
+      (await call('GET', '/me', tA)).body.data?.status === 'under-review',
+  );
+  const qUpload = await (async () => {
+    const form = new FormData();
+    form.append('file', new Blob([PNG], { type: 'image/png' }), 'pan.png');
+    const r = await fetch(`${API}/me/documents?kind=pan`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tB}` },
+      body: form,
+    });
+    return r.status;
+  })();
+  check('a document kind can also be sent in the URL', qUpload === 201);
+  const fileId = docs.body.data?.documents?.find((d: J) => d.kind === 'pan')?.fileId;
+  const own = await fetch(`${API}/files/${fileId}`, { headers: { authorization: `Bearer ${tA}` } });
+  const other = await fetch(`${API}/files/${fileId}`, {
+    headers: { authorization: `Bearer ${tC}` },
+  });
+  check(
+    "a partner can open their own file, not another partner's",
+    own.status === 200 && other.status === 404,
+  );
+
+  /* Verify A and B (C stays unverified for now) */
+  const pA = (
+    await payload.find({
+      collection: 'partners',
+      where: { phone: { equals: PHONES[0] } } as never,
+      limit: 1,
+      overrideAccess: true,
+    })
+  ).docs[0]!;
+  const pB = (
+    await payload.find({
+      collection: 'partners',
+      where: { phone: { equals: PHONES[1] } } as never,
+      limit: 1,
+      overrideAccess: true,
+    })
+  ).docs[0]!;
+  const pC = (
+    await payload.find({
+      collection: 'partners',
+      where: { phone: { equals: PHONES[2] } } as never,
+      limit: 1,
+      overrideAccess: true,
+    })
+  ).docs[0]!;
+  for (const p of [pA, pB])
+    await payload.update({
+      collection: 'partners',
+      id: p.id,
+      data: { status: 'verified' } as never,
+      overrideAccess: true,
+      user: admin as never,
+    });
+  check(
+    'staff verify a partner (stamped who and when)',
+    Boolean(
+      ((await payload.findByID({ collection: 'partners', id: pA.id, overrideAccess: true })) as J)
+        .verifiedAt,
+    ),
+  );
+  await wait(800);
+  check(
+    'verifying the partner approves the documents they sent',
+    ((await call('GET', '/me/documents', tA)).body.data?.documents ?? [])
+      .filter((d: J) => d.required)
+      .every((d: J) => d.status === 'approved'),
+  );
+  const sneaky = await payload.update({
+    collection: 'partners',
+    id: pA.id,
+    data: { passwordHash: 'x', sessionVersion: 99 } as never,
+    overrideAccess: true,
+    depth: 0,
+  });
+  check(
+    'nobody can overwrite the password or sessions by editing the record',
+    (sneaky as J).sessionVersion !== 99 && (await call('GET', '/me', tA)).status === 200,
+  );
+
+  /* 3. Packages, buying, payment approval */
+  const pkg = await payload.create({
+    collection: 'lead-packages',
+    data: {
+      name: PKG,
+      tier: 'starter',
+      moveKinds: ['local-household', 'intercity-household'],
+      cities: [noida.id],
+      leadCount: 10,
+      validityDays: 30,
+      price: 5000,
+      gstRate: 18,
+      badLeadAllowancePct: 15,
+      active: true,
+      highlights: [{ text: 'Shared with at most 2 movers' }],
+    } as never,
+    overrideAccess: true,
+  });
+  const list = await call('GET', '/packages', tA);
+  const mine = (list.body.data ?? []).find((p: J) => p.id === pkg.id);
+  check(
+    'packages show price, GST and total',
+    mine?.gstAmount === 900 && mine?.total === 5900 && mine?.pricePerLead === 500,
+  );
+  const blocked = await call('GET', '/packages', tC);
+  check('an unverified partner can still see packages', blocked.status === 200);
+  const orders: J[] = [];
+  for (const t of [tA, tB]) {
+    const o = await call('POST', '/orders', t, { packageId: pkg.id });
+    orders.push(o.body.data);
+  }
+  check(
+    'buying creates an order waiting for payment, with how to pay',
+    orders[0]?.status === 'awaiting-payment' &&
+      orders[0]?.payWith?.amount === 5900 &&
+      orders[0]?.payWith?.reference === orders[0]?.orderNumber,
+  );
+  const noUtr = await upload(`/orders/${orders[0]!.id}/payment`, tA, {});
+  check('payment proof needs the UTR', noUtr.status === 422);
+  for (const [i, t] of [tA, tB].entries())
+    await upload(`/orders/${orders[i]!.id}/payment`, t, { utr: `UTR12345678${i}`, method: 'upi' });
+  check(
+    'the payment screenshot and UTR are sent',
+    (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data?.status === 'payment-submitted',
+  );
+  check(
+    "a partner cannot open another partner's order",
+    (await call('GET', `/orders/${orders[0]!.id}`, tB)).status === 404,
+  );
+  for (const o of orders)
+    await payload.update({
+      collection: 'partner-subscriptions',
+      id: o.id,
+      data: { status: 'active' } as never,
+      overrideAccess: true,
+      user: admin as never,
+    });
+  const approved = (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data;
+  check(
+    'staff approve: the package starts, with its end date and leads',
+    approved?.status === 'active' && approved?.leads?.left === 10 && approved?.daysLeft === 30,
+  );
+  await wait(800);
+  const n1 = await call('GET', '/notifications', tA);
+  check(
+    'the partner is told the payment was approved',
+    (n1.body.data ?? []).some((n: J) => n.type === 'payment-approved'),
+  );
+
+  /* 4. Selling: switch on with a test rule; a real website quote */
+  await payload.updateGlobal({
+    slug: 'partner-marketplace',
+    data: {
+      enabled: true,
+      maxPartnersPerLead: 2,
+      staleAfterHours: 48,
+      keepRules: [],
+      otherLeads: 'partners',
+      sellLostKept: true,
+      neverSellAccountCustomers: true,
+      referralsEnabled: true,
+      referralRewardLeads: 3,
+      referralWelcomeLeads: 2,
+      appLink: 'https://example.test/app',
+      feedbackQuestions: FEEDBACK_QUESTIONS_DEFAULT.map(({ question, type, required }) => ({
+        question,
+        type,
+        required,
+      })),
+    } as never,
+    overrideAccess: true,
+  });
+  // C verified too now, with no package: must never get the lead.
+  await payload.update({
+    collection: 'partners',
+    id: pC.id,
+    data: { status: 'verified' } as never,
+    overrideAccess: true,
+  });
+  const phone = `98${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+  const q = await fetch(`${BASE}/api/quote`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.61' },
+    body: JSON.stringify({
+      name: CUSTOMER,
+      phone,
+      from: 'Sector 62, Noida',
+      to: 'Sector 18, Noida',
+      service: 'Home Shifting',
+      moveDate: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
+    }),
+  });
+  check('the website quote form works exactly as before', q.status === 200);
+  let lead: J | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    await wait(500);
+    lead = (
+      await payload.find({
+        collection: 'leads',
+        where: { name: { equals: CUSTOMER } } as never,
+        depth: 0,
+        limit: 1,
+        overrideAccess: true,
+      })
+    ).docs[0] as J;
+    if (lead?.marketStatus === 'offered') break;
+  }
+  const allocs = (
+    await payload.find({
+      collection: 'lead-allocations',
+      where: { lead: { equals: lead?.id } } as never,
+      depth: 0,
+      overrideAccess: true,
+    })
+  ).docs as J[];
+  check(
+    'the lead is classified and sold to exactly 2 partners',
+    allocs.length === 2 && lead?.marketStatus === 'offered',
+    `${allocs.length} partners, ${lead?.marketStatus}: ${lead?.marketReason}`,
+  );
+  check(
+    'never to the partner without a package',
+    !allocs.some((a) => String(a.partner) === String(pC.id)),
+  );
+  check(
+    'each in its own slot, with the reason recorded',
+    new Set(allocs.map((a) => a.slot)).size === 2 && allocs.every((a) => a.ruleName && a.why),
+  );
+  await wait(800);
+  check(
+    'both partners get a "new lead" notification',
+    (await call('GET', '/notifications', tA)).body.data?.some((n: J) => n.type === 'new-lead') &&
+      (await call('GET', '/notifications', tB)).body.data?.some((n: J) => n.type === 'new-lead'),
+  );
+
+  /* 5. Working the lead */
+  const la = (await call('GET', '/leads', tA)).body.data?.[0];
+  check(
+    'the partner sees the lead in their list',
+    Boolean(la?.id) && la?.customer?.phone === phone,
+  );
+  const detail = (await call('GET', `/leads/${la.id}`, tA)).body.data;
+  check(
+    'lead detail: customer, move, shared with 2',
+    detail?.customer?.name === CUSTOMER &&
+      detail?.move?.pickupCity?.name === 'Noida' &&
+      detail?.sharedWithPartners === 2,
+  );
+  const leaked = JSON.stringify(detail);
+  check(
+    'nothing internal leaks (our notes, staff, source, other partner)',
+    !/noteLog|assignedTo|sourceIp|rawPayload|Test Movers 2/.test(leaked),
+  );
+  check(
+    'another partner cannot open it',
+    (await call('GET', `/leads/${la.id}`, tC)).status === 404,
+  );
+  const missingAmount = await call('PATCH', `/leads/${la.id}`, tA, { stage: 'quoted' });
+  check(
+    'quoting needs an amount',
+    missingAmount.status === 422 && Boolean(missingAmount.body.error?.fields?.quoteAmount),
+  );
+  const quoted = await call('PATCH', `/leads/${la.id}`, tA, { stage: 'quoted', quoteAmount: 8500 });
+  check(
+    'the partner records their quote',
+    quoted.body.data?.stage === 'quoted' && quoted.body.data?.quoteAmount === 8500,
+  );
+  const lb = (await call('GET', '/leads', tB)).body.data?.[0];
+  const noDate = await call('PATCH', `/leads/${lb?.id}`, tB, { stage: 'follow-up' });
+  check(
+    'a follow-up needs a date',
+    noDate.status === 422 && Boolean(noDate.body.error?.fields?.dueAt),
+  );
+  await call('PATCH', `/leads/${lb?.id}`, tB, {
+    stage: 'follow-up',
+    dueAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const dueB = (await call('GET', '/leads?due=today', tB)).body.data ?? [];
+  const homeB = (await call('GET', '/home', tB)).body.data;
+  check(
+    '"due today" list matches the Home count',
+    dueB.length === 1 && dueB[0]?.id === lb?.id && homeB?.leads?.dueToday === 1,
+    `${dueB.length} vs ${homeB?.leads?.dueToday}`,
+  );
+  await call('POST', `/leads/${la.id}/notes`, tA, { body: 'Customer wants Sunday morning.' });
+  for (let i = 0; i < 3; i += 1)
+    await call('POST', `/leads/${la.id}/contact`, tA, { channel: 'call' });
+  const quickTaps = (await call('GET', `/leads/${la.id}`, tA)).body.data;
+  check(
+    'three quick call taps count as one attempt',
+    quickTaps?.contact?.count === 1,
+    String(quickTaps?.contact?.count),
+  );
+  {
+    // Two more attempts, each "16 minutes" after the last (moved back in time here).
+    const { sql } = await import('@payloadcms/db-postgres');
+    const db = (payload.db as unknown as { drizzle: { execute: (q: unknown) => Promise<unknown> } })
+      .drizzle;
+    for (let i = 0; i < 2; i += 1) {
+      await db.execute(
+        sql`UPDATE lead_allocations SET last_contact_at = now() - interval '16 minutes' WHERE id = ${Number(la.id)}`,
+      );
+      await call('POST', `/leads/${la.id}/contact`, tA, { channel: 'call' });
+    }
+  }
+  const afterCalls = (await call('GET', `/leads/${la.id}`, tA)).body.data;
+  check(
+    'notes and spaced call attempts are kept',
+    afterCalls?.notes?.length === 1 && afterCalls?.contact?.count === 3,
+  );
+  const rep = await call('POST', `/leads/${la.id}/report`, tA, { reason: 'wrong-number' });
+  check(
+    'a wrong number after 3 spaced attempts is credited automatically',
+    rep.body.data?.badLead?.decision === 'credited',
+  );
+  check(
+    'a lead can only be reported once',
+    (await call('POST', `/leads/${la.id}/report`, tA, { reason: 'fake', note: 'again' })).status ===
+      409,
+  );
+  await wait(1200);
+  const pkgAfter = (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data;
+  check(
+    'the credit returns the lead to the package',
+    pkgAfter?.leads?.delivered === 1 &&
+      pkgAfter?.leads?.credited === 1 &&
+      pkgAfter?.leads?.left === 10,
+    JSON.stringify(pkgAfter?.leads),
+  );
+
+  /* 6. Admin control: a third partner, take back, free lead */
+  let third = '';
+  try {
+    await payload.create({
+      collection: 'lead-allocations',
+      data: { lead: lead!.id, partner: pC.id, free: true } as never,
+      overrideAccess: true,
+      user: admin as never,
+    });
+  } catch (e) {
+    third = (e as Error).message;
+  }
+  check(
+    'staff cannot give a lead to a third partner',
+    /already with 2 partners/i.test(third),
+    third,
+  );
+  const allocB = allocs.find((a) => String(a.partner) === String(pB.id))!;
+  await payload.update({
+    collection: 'lead-allocations',
+    id: allocB.id,
+    data: { status: 'revoked', revokeReason: 'Test take-back' } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  await wait(1200);
+  check(
+    "taking a lead back removes the partner's access",
+    (await call('GET', '/leads', tB)).body.data?.length === 0,
+  );
+  check(
+    'and tells them',
+    (await call('GET', '/notifications', tB)).body.data?.some(
+      (n: J) => n.type === 'lead-taken-back',
+    ),
+  );
+  const free = await payload.create({
+    collection: 'lead-allocations',
+    data: { lead: lead!.id, partner: pC.id, free: true } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  check(
+    'staff can give a free lead to a partner with no package',
+    (free as J).source === 'free' && (free as J).slot === 2,
+  );
+
+  /* 7. Hold, and a repeat customer */
+  const held = await payload.create({
+    collection: 'leads',
+    data: {
+      name: CUSTOMER,
+      phone: `97${phone.slice(2)}`,
+      pickup: 'Sector 50, Noida',
+      service: 'Home Shifting',
+      marketMode: 'hold',
+    } as never,
+    overrideAccess: true,
+  });
+  const repeat = await payload.create({
+    collection: 'leads',
+    data: {
+      name: CUSTOMER,
+      phone,
+      pickup: 'Sector 15, Noida',
+      service: 'Home Shifting',
+      status: 'new',
+    } as never,
+    overrideAccess: true,
+  });
+  await wait(6000);
+  const heldNow = (await payload.findByID({
+    collection: 'leads',
+    id: held.id,
+    depth: 0,
+    overrideAccess: true,
+  })) as J;
+  const repeatNow = (await payload.findByID({
+    collection: 'leads',
+    id: repeat.id,
+    depth: 0,
+    overrideAccess: true,
+  })) as J;
+  check('a held lead is never sold', heldNow.marketStatus === 'held', String(heldNow.marketStatus));
+  check(
+    'a customer already given to partners is not sold again',
+    repeatNow.marketStatus === 'not-sellable' && /already/i.test(String(repeatNow.marketReason)),
+    String(repeatNow.marketReason),
+  );
+
+  /* 8. The sweep */
+  const noSecret = await fetch(`${BASE}/api/partner-admin/tick`, { method: 'POST' });
+  const withSecret = await fetch(`${BASE}/api/partner-admin/tick`, {
+    method: 'POST',
+    headers: { 'x-tick-secret': TICK },
+  });
+  check(
+    'the 5-minute sweep needs its secret',
+    noSecret.status === 403 && withSecret.status === 200,
+  );
+
+  /* 8b. Leads we keep: a city's first N a day, a connection, Lost leads, the rest */
+  // A partner who never ticked Noida in their profile still gets Noida leads: the package
+  // they paid for decides.
+  await call('PATCH', '/me', tA, { serviceCities: [] });
+  await payload.updateGlobal({
+    slug: 'partner-marketplace',
+    data: {
+      keepRules: [
+        { cities: [noida.id], dailyLimit: 1, enabled: true },
+        { connection: 'IVR', enabled: true },
+      ],
+    } as never,
+    overrideAccess: true,
+  });
+  const keepLead = async (suffix: string, extra: Record<string, unknown> = {}) => {
+    const created = (await payload.create({
+      collection: 'leads',
+      data: {
+        name: CUSTOMER,
+        phone: `96${String(Date.now()).slice(-6)}${suffix}`,
+        pickup: 'Sector 44, Noida',
+        dropLocation: 'Sector 75, Noida',
+        service: 'Home Shifting',
+        ...extra,
+      } as never,
+      overrideAccess: true,
+    })) as J;
+    let row: J = created;
+    for (let i = 0; i < 30; i += 1) {
+      await wait(500);
+      row = (await payload.findByID({
+        collection: 'leads',
+        id: created.id,
+        depth: 0,
+        overrideAccess: true,
+      })) as J;
+      if (row.marketStatus && row.marketStatus !== 'not-checked') break;
+    }
+    return row;
+  };
+  const k1 = await keepLead('11');
+  check(
+    'a city we keep: the first lead of the day stays with our team',
+    k1.marketStatus === 'kept' && /1 of 1 today/.test(String(k1.marketReason)),
+    `${k1.marketStatus}: ${k1.marketReason}`,
+  );
+  const k2 = await keepLead('12');
+  check(
+    'over the daily number, the next one goes to partners',
+    k2.marketStatus === 'offered' && /already kept 1 today/.test(String(k2.marketReason)),
+    `${k2.marketStatus}: ${k2.marketReason}`,
+  );
+  check(
+    'even to a partner whose profile cities are empty (their package decides)',
+    (
+      await payload.find({
+        collection: 'lead-allocations',
+        where: { and: [{ lead: { equals: k2.id } }, { partner: { equals: pA.id } }] } as never,
+        overrideAccess: true,
+      })
+    ).totalDocs === 1,
+  );
+  const k3 = await keepLead('13', { source: 'webhook', sourceDetail: 'CallerDesk IVR' });
+  check(
+    'a connection we keep (IVR) stays with us, even when the city is full for the day',
+    k3.marketStatus === 'kept' && /IVR/.test(String(k3.marketReason)),
+    `${k3.marketStatus}: ${k3.marketReason}`,
+  );
+  await payload.update({
+    collection: 'leads',
+    id: k1.id,
+    data: { status: 'lost' } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  let k1Now: J = k1;
+  for (let i = 0; i < 20; i += 1) {
+    await wait(500);
+    k1Now = (await payload.findByID({
+      collection: 'leads',
+      id: k1.id,
+      depth: 0,
+      overrideAccess: true,
+    })) as J;
+    if (k1Now.marketStatus === 'offered') break;
+  }
+  check(
+    'a kept lead our team marks Lost goes to partners',
+    k1Now.marketStatus === 'offered',
+    `${k1Now.marketStatus}: ${k1Now.marketReason}`,
+  );
+  const sim = (await (await import('../partner/engine.js')).simulate(payload, 1)) as J;
+  check(
+    'the settings preview replays the day: kept, to partners, by rule',
+    sim.leads >= 3 && sim.kept >= 1 && sim.toPartners >= 1 && sim.keptBy.length >= 1,
+    JSON.stringify({ leads: sim.leads, kept: sim.kept, toPartners: sim.toPartners }),
+  );
+  await payload.updateGlobal({
+    slug: 'partner-marketplace',
+    data: { keepRules: [] } as never,
+    overrideAccess: true,
+  });
+
+  /* 9. Home, meta, support, devices */
+  const home = (await call('GET', '/home', tA)).body.data;
+  check(
+    'home: packages, lead counts, unread, alerts',
+    home?.packages?.length === 1 &&
+      typeof home?.leads?.thisMonth === 'number' &&
+      typeof home?.unreadNotifications === 'number',
+  );
+  const meta = (await call('GET', '/meta')).body.data;
+  check(
+    'meta: dropdown lists and cities for the app',
+    meta?.moveKinds?.length > 3 &&
+      meta?.cities?.some((c: J) => c.name === 'Noida') &&
+      meta?.badLeadReasons?.length === 6,
+  );
+  check(
+    'devices: an Expo push token registers',
+    (
+      await call('POST', '/devices', tA, {
+        token: 'ExponentPushToken[verify-test-1]',
+        platform: 'expo',
+        appVersion: '1.0.0',
+      })
+    ).status === 200,
+  );
+  check(
+    'devices: a junk token is refused',
+    (await call('POST', '/devices', tA, { token: 'not-a-token', platform: 'expo' })).status === 422,
+  );
+  const t1 = await call('POST', '/tickets', tA, {
+    category: 'payment',
+    subject: 'Test ticket',
+    message: 'Is my payment received?',
+  });
+  check('support: open a ticket', t1.status === 201 && t1.body.data?.messages?.length === 1);
+  const tk = (await payload.findByID({
+    collection: 'partner-tickets',
+    id: t1.body.data.id,
+    overrideAccess: true,
+  })) as J;
+  await payload.update({
+    collection: 'partner-tickets',
+    id: tk.id,
+    data: { messages: [...tk.messages, { body: 'Yes, received. Thank you.' }] } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  const tview = (await call('GET', `/tickets/${tk.id}`, tA)).body.data;
+  check(
+    'support: staff reply arrives in the app, marked from staff',
+    tview?.messages?.length === 2 &&
+      tview?.messages?.[1]?.from === 'staff' &&
+      tview?.lastFromStaff === true,
+  );
+  check(
+    'support: contacts and categories',
+    (await call('GET', '/support', tA)).body.data?.ticketCategories?.length > 3,
+  );
+  const rd = await call('POST', '/notifications/read', tA, { all: true });
+  check(
+    'notifications can be marked read',
+    rd.status === 200 && (await call('GET', '/notifications?unread=true', tA)).body.unread === 0,
+  );
+
+  /* 10. Profile photo */
+  const ph = await upload('/me/photo', tA, {});
+  const photoId = ph.body.data?.photo?.fileId;
+  check('a profile photo uploads and shows on the profile', ph.status === 201 && photoId > 0);
+  const phFile = await fetch(`${API}/files/${photoId}`, {
+    headers: { authorization: `Bearer ${tA}` },
+  });
+  check(
+    'the app can load the photo',
+    phFile.status === 200 && (phFile.headers.get('content-type') ?? '').startsWith('image/'),
+  );
+  const pdfForm = new FormData();
+  pdfForm.append(
+    'file',
+    new Blob([Buffer.from('%PDF-1.4 test')], { type: 'application/pdf' }),
+    'a.pdf',
+  );
+  const pdf = await fetch(`${API}/me/photo`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tA}` },
+    body: pdfForm,
+  });
+  check('a PDF is not accepted as a profile photo', pdf.status === 422);
+  const ph2 = await upload('/me/photo', tA, {});
+  const oldGone = await payload
+    .findByID({ collection: 'partner-files', id: photoId, overrideAccess: true })
+    .then(() => false)
+    .catch(() => true);
+  check(
+    'a new photo replaces the old one (old file deleted)',
+    ph2.body.data?.photo?.fileId > photoId && oldGone,
+  );
+  const unphoto = await call('DELETE', '/me/photo', tA);
+  check('the photo can be removed', unphoto.status === 200 && unphoto.body.data?.photo === null);
+
+  /* 11. Customer complaints */
+  const wrongLead = await payload
+    .create({
+      collection: 'partner-complaints',
+      data: {
+        partner: pC.id,
+        allocation: la.id,
+        category: 'late',
+        summary: 'x',
+        details: 'y',
+      } as never,
+      overrideAccess: true,
+      user: admin as never,
+    })
+    .then(() => '')
+    .catch((e: Error) => e.message);
+  check(
+    "a complaint can only be about one of that partner's leads",
+    /not given to this partner/.test(wrongLead),
+    wrongLead,
+  );
+  const comp = (await payload.create({
+    collection: 'partner-complaints',
+    data: {
+      partner: pA.id,
+      allocation: la.id,
+      category: 'late',
+      source: 'phone',
+      summary: 'Came 3 hours late for the survey',
+      details: 'The customer says the team came at 2 pm instead of 11 am and did not call.',
+    } as never,
+    overrideAccess: true,
+    user: admin as never,
+  })) as J;
+  check(
+    'staff log a complaint: customer filled in from the lead, reply-by set',
+    comp.customerName === CUSTOMER && Boolean(comp.replyBy) && comp.status === 'open',
+  );
+  await wait(800);
+  check(
+    'the partner is notified, pointing at the complaint',
+    (await call('GET', '/notifications', tA)).body.data?.some(
+      (n: J) => n.type === 'complaint' && n.data?.complaintId === comp.id,
+    ),
+  );
+  const cl = await call('GET', '/complaints', tA);
+  check(
+    'the partner sees it, waiting for their reply, linked to the lead',
+    cl.body.data?.[0]?.id === comp.id &&
+      cl.body.data?.[0]?.needsReply === true &&
+      cl.body.needsReply === 1 &&
+      cl.body.data?.[0]?.leadId === la.id,
+  );
+  check(
+    'another partner cannot open it',
+    (await call('GET', `/complaints/${comp.id}`, tC)).status === 404,
+  );
+  const homeA = (await call('GET', '/home', tA)).body.data;
+  check(
+    'Home shows the complaint first',
+    homeA?.complaintsToAnswer === 1 && homeA?.alerts?.[0]?.type === 'complaint',
+  );
+  const reply = await upload(`/complaints/${comp.id}/reply`, tA, {
+    body: 'Our truck was stuck in traffic; we called the customer at 10:30.',
+  });
+  check(
+    'the partner replies, with a photo',
+    reply.status === 201 &&
+      reply.body.data?.status === 'partner-replied' &&
+      reply.body.data?.messages?.[0]?.attachmentFileId > 0,
+  );
+  const noOutcome = await payload
+    .update({
+      collection: 'partner-complaints',
+      id: comp.id,
+      data: { status: 'resolved' } as never,
+      overrideAccess: true,
+      user: admin as never,
+    })
+    .then(() => '')
+    .catch((e: Error) => e.message);
+  check('closing a complaint needs the outcome', /Outcome/.test(noOutcome), noOutcome);
+  await payload.update({
+    collection: 'partner-complaints',
+    id: comp.id,
+    data: { status: 'resolved', resolution: 'The customer accepted the apology.' } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  await wait(800);
+  const cv = (await call('GET', `/complaints/${comp.id}`, tA)).body.data;
+  check(
+    'the partner sees the outcome and is told',
+    cv?.status === 'resolved' &&
+      /apology/.test(cv?.resolution) &&
+      (await call('GET', '/notifications', tA)).body.data?.some(
+        (n: J) => n.type === 'complaint-update',
+      ),
+  );
+  check(
+    'a closed complaint cannot be replied to',
+    (await call('POST', `/complaints/${comp.id}/reply`, tA, { body: 'One more thing here.' }))
+      .status === 409,
+  );
+
+  /* 12. App feedback */
+  const form = (await call('GET', '/feedback/form', tA)).body.data;
+  check(
+    'feedback form: the questions set in the CMS',
+    form?.questions?.length === FEEDBACK_QUESTIONS_DEFAULT.length && form?.canSend === true,
+  );
+  const missing = await call('POST', '/feedback', tA, { rating: 4, answers: {} });
+  const requiredCount = (form?.questions ?? []).filter((q: J) => q.required).length;
+  check(
+    'required answers are checked',
+    missing.status === 422 &&
+      Object.keys(missing.body.error?.fields ?? {}).length === requiredCount,
+  );
+  const answers = Object.fromEntries(
+    (form?.questions ?? []).map((q: J) => [
+      q.id,
+      q.type === 'yes-no' ? 'yes' : q.type === 'rating' ? 4 : 'Faster payment approval',
+    ]),
+  );
+  const fb = await call('POST', '/feedback', tA, {
+    rating: 4,
+    answers,
+    comment: 'Good app',
+    appVersion: '1.0.0',
+    platform: 'android',
+  });
+  const savedFb = (
+    await payload.find({
+      collection: 'partner-feedback',
+      where: { partner: { equals: pA.id } } as never,
+      limit: 1,
+      overrideAccess: true,
+    })
+  ).docs[0] as J | undefined;
+  check(
+    'feedback reaches our team with each question and answer',
+    fb.status === 201 &&
+      savedFb?.rating === 4 &&
+      savedFb?.answers?.length === form?.questions?.length &&
+      savedFb?.answers?.[0]?.question === form?.questions?.[0]?.question &&
+      savedFb?.answers?.[0]?.answer === 'Yes',
+  );
+  check(
+    'one feedback a day',
+    (await call('POST', '/feedback', tA, { rating: 5, answers })).status === 409,
+  );
+
+  /* 13. Refer a friend */
+  const ref = (await call('GET', '/referrals', tA)).body.data;
+  check(
+    'refer a friend: a code and a ready-to-share message',
+    /^MP[A-Z0-9]{6}$/.test(ref?.code) &&
+      ref?.enabled === true &&
+      ref?.shareMessage?.includes(ref?.code) &&
+      ref?.shareMessage?.includes('https://example.test/app') &&
+      ref?.headline === 'Get 3 free leads',
+  );
+  const codeOk = await call('GET', `/auth/referral-code/${String(ref?.code).toLowerCase()}`);
+  check(
+    'the sign-up screen can check a code (any case)',
+    codeOk.body.data?.businessName === 'Test Movers 1' &&
+      (await call('GET', '/auth/referral-code/MPXXXXXX')).status === 404,
+  );
+  const signupD = {
+    businessName: 'Test Movers 4',
+    ownerName: 'Owner 4',
+    phone: PHONES[3],
+    password: 'Partner!2026x',
+    acceptAgreement: true,
+  };
+  const badCode = await call('POST', '/auth/signup', null, {
+    ...signupD,
+    referralCode: 'MPNOPE22',
+  });
+  check(
+    'a wrong referral code is pointed out at sign-up',
+    badCode.status === 422 && Boolean(badCode.body.error?.fields?.referralCode),
+  );
+  const signedD = await call('POST', '/auth/signup', null, { ...signupD, referralCode: ref?.code });
+  const tD = signedD.body.data?.token as string;
+  const pD = (
+    await payload.find({
+      collection: 'partners',
+      where: { phone: { equals: PHONES[3] } } as never,
+      limit: 1,
+      depth: 0,
+      overrideAccess: true,
+    })
+  ).docs[0] as J;
+  const refRow = (
+    await payload.find({
+      collection: 'partner-referrals',
+      where: { referred: { equals: pD?.id } } as never,
+      limit: 1,
+      depth: 0,
+      overrideAccess: true,
+    })
+  ).docs[0] as J | undefined;
+  check(
+    'signing up with a code records who referred them',
+    refRow?.status === 'joined' &&
+      String(refRow?.referrer) === String(pA.id) &&
+      String(pD?.referredBy) === String(pA.id),
+    `${signedD.status} ${JSON.stringify(signedD.body.error ?? '')}`,
+  );
+  await call('PATCH', '/me', tD, { serviceCities: [noida.id], moveKinds: ['local-household'] });
+  await payload.update({
+    collection: 'partners',
+    id: pD.id,
+    data: { status: 'verified' } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  const oD = (await call('POST', '/orders', tD, { packageId: pkg.id })).body.data;
+  await upload(`/orders/${oD?.id}/payment`, tD, { utr: 'UTR998877665', method: 'upi' });
+  const beforeA = (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data?.leads?.total;
+  await payload.update({
+    collection: 'partner-subscriptions',
+    id: oD.id,
+    data: { status: 'active' } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  await wait(2000);
+  const afterA = (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data?.leads?.total;
+  check(
+    "the referrer gets 3 free leads when the new mover's first package is approved",
+    afterA === beforeA + 3,
+    `${beforeA} -> ${afterA}`,
+  );
+  check(
+    'the new mover gets 2 welcome leads on that package',
+    (await call('GET', `/orders/${oD.id}`, tD)).body.data?.leads?.total === 12,
+  );
+  const ref2 = (await call('GET', '/referrals', tA)).body.data;
+  check(
+    'the referrer sees the history and leads earned, and is told',
+    ref2?.stats?.rewarded === 1 &&
+      ref2?.stats?.leadsEarned === 3 &&
+      ref2?.history?.[0]?.businessName === 'Test Movers 4' &&
+      (await call('GET', '/notifications', tA)).body.data?.some((n: J) => n.type === 'referral'),
+  );
+  const stopReward = await payload
+    .update({
+      collection: 'partner-referrals',
+      id: refRow!.id,
+      data: { status: 'joined' } as never,
+      overrideAccess: true,
+      user: admin as never,
+    })
+    .then(() => '')
+    .catch((e: Error) => e.message);
+  check('a reward already given cannot be changed by hand', /Already rewarded/.test(stopReward));
+  const meta2 = (await call('GET', '/meta')).body.data;
+  check(
+    'meta tells the app which menu items to show',
+    meta2?.features?.referrals === true && meta2?.complaintCategories?.length > 3,
+  );
+
+  /* 13b. Ask for more leads */
+  const noCity = await call('POST', '/lead-requests', tB, { cities: [], leadsPerWeek: 10 });
+  check(
+    'a lead request needs at least one city',
+    noCity.status === 422 && Boolean(noCity.body.error?.fields?.cities),
+  );
+  const askRes = await call('POST', '/lead-requests', tB, {
+    cities: [noida.id],
+    moveKinds: ['local-household'],
+    leadsPerWeek: 15,
+    note: 'We have two extra trucks this month.',
+  });
+  check(
+    'a partner asks for more leads, and hears a package is on sale there',
+    askRes.status === 201 &&
+      askRes.body.data?.cities?.[0]?.name === 'Noida' &&
+      askRes.body.data?.status === 'new' &&
+      askRes.body.data?.matchingPackages >= 1,
+  );
+  check(
+    'their requests are listed in the app',
+    (await call('GET', '/lead-requests', tB)).body.data?.length === 1,
+  );
+  await payload.update({
+    collection: 'partner-lead-requests',
+    id: askRes.body.data.id,
+    data: {
+      status: 'in-touch',
+      reply: 'We will keep fewer Noida leads for us from Monday.',
+    } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  await wait(800);
+  check(
+    'our reply reaches the partner',
+    (await call('GET', '/lead-requests', tB)).body.data?.[0]?.reply?.includes('Monday') &&
+      (await call('GET', '/notifications', tB)).body.data?.some(
+        (n: J) => n.type === 'lead-request',
+      ),
+  );
+
+  /* 13c. The Partner desk */
+  const { deskTodos, demandByCity } = await import('../partner/desk.js');
+  await upload(
+    `/orders/${(await call('POST', '/orders', tC, { packageId: pkg.id })).body.data?.id}/payment`,
+    tC,
+    {
+      utr: 'UTR55554444333',
+      method: 'upi',
+    },
+  );
+  const todos = await deskTodos(payload);
+  const todo = (key: string) => todos.find((t) => t.key === key)?.count ?? 0;
+  check(
+    'the desk counts what is waiting (a payment to check)',
+    todo('payments') >= 1 && todos.length === 7,
+    todos.map((t) => `${t.key}=${t.count}`).join(' '),
+  );
+  const noidaRow = (await demandByCity(payload)).find((r) => r.city === 'Noida');
+  check(
+    'where partners want leads: Noida with its packages, leads owed and the request',
+    Boolean(noidaRow) &&
+      (noidaRow?.partners ?? 0) >= 2 &&
+      (noidaRow?.owed ?? 0) > 0 &&
+      (noidaRow?.perDay ?? 0) > 0 &&
+      (noidaRow?.asking ?? 0) >= 1,
+    JSON.stringify(noidaRow),
+  );
+  await payload.create({
+    collection: 'users',
+    data: {
+      name: 'Desk Admin',
+      email: DESK_ADMIN,
+      password: 'DeskPass!2026x',
+      role: 'admin',
+    } as never,
+    overrideAccess: true,
+  });
+  const deskLogin = (await (
+    await fetch(`${BASE}/api/users/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: DESK_ADMIN, password: 'DeskPass!2026x' }),
+    })
+  ).json()) as { token?: string };
+  const deskPage = await fetch(`${BASE}/admin/partner-desk`, {
+    headers: { cookie: `payload-token=${deskLogin.token}` },
+  });
+  const deskHtml = await deskPage.text();
+  check(
+    'the Partner desk page opens for an admin, with all three sections and the sidebar row',
+    deskPage.status === 200 &&
+      deskHtml.includes('Waiting for us') &&
+      deskHtml.includes('Payments to check') &&
+      deskHtml.includes('Where partners want leads') &&
+      deskHtml.includes('What our sharing settings do') &&
+      deskHtml.includes('href="/admin/partner-desk"'),
+    `status ${deskPage.status}`,
+  );
+
+  /* 13d. A package whose leads are all delivered tells the partner */
+  {
+    const { sql } = await import('@payloadcms/db-postgres');
+    const { refreshSubscription } = await import('../partner/engine.js');
+    await (
+      payload.db as unknown as { drizzle: { execute: (q: unknown) => Promise<unknown> } }
+    ).drizzle.execute(
+      sql`UPDATE partner_subscriptions SET extra_leads = -COALESCE(leads_total, 0) WHERE id = ${Number(oD.id)}`,
+    );
+    await refreshSubscription(payload, oD.id);
+    await wait(500);
+    check(
+      'a package with every lead delivered is marked used up, and the partner is told',
+      (await call('GET', `/orders/${oD.id}`, tD)).body.data?.status === 'exhausted' &&
+        (await call('GET', '/notifications', tD)).body.data?.some(
+          (n: J) => n.title === 'All leads delivered',
+        ),
+    );
+  }
+
+  /* 14. Lockout and password */
+  for (let i = 0; i < 5; i += 1)
+    await call('POST', '/auth/login', null, { phone: PHONES[2], password: 'wrong-password' });
+  const locked = await call('POST', '/auth/login', null, {
+    phone: PHONES[2],
+    password: 'Partner!2026x',
+  });
+  check('five wrong passwords lock the account for a while', locked.status === 423);
+  const changed = await call('POST', '/auth/password', tB, {
+    currentPassword: 'Partner!2026x',
+    newPassword: 'Partner!2027y',
+  });
+  check(
+    'changing the password signs other phones out',
+    changed.status === 200 &&
+      (await call('GET', '/me', tB)).status === 401 &&
+      (await call('GET', '/me', changed.body.data?.token)).status === 200,
+  );
+} finally {
+  await payload
+    .delete({
+      collection: 'users',
+      where: { email: { equals: DESK_ADMIN } } as never,
+      overrideAccess: true,
+    })
+    .catch(() => undefined);
+  await payload.updateGlobal({
+    slug: 'partner-marketplace',
+    data: originalSettings as never,
+    overrideAccess: true,
+  });
+  await sweepTestData();
+}
+
+console.info(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

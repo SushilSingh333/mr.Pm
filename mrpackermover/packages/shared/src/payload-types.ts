@@ -1955,7 +1955,7 @@ export interface PartnerSubscription {
      */
     paidAmount?: number | null;
     /**
-     * Payment screenshot.
+     * Payment screenshot (click to open it full size).
      */
     proof?: (number | null) | PartnerFile;
     submittedAt?: string | null;
@@ -2008,15 +2008,27 @@ export interface LeadPackage {
   tier: 'starter' | 'standard' | 'pro';
   description?: string | null;
   /**
-   * Kinds of move this package gives leads for.
+   * Empty = any city. A lead counts when its pickup is in one of the cities they pick.
    */
-  moveKinds: (
-    'local-household' | 'intercity-household' | 'office' | 'vehicle' | 'labour-only' | 'single-item' | 'international'
-  )[];
+  cities?: (number | Location)[] | null;
   /**
-   * Cities it is sold in (a lead counts when it starts in one of them).
+   * Empty = no limit.
    */
-  cities: (number | Location)[];
+  maxCities?: number | null;
+  /**
+   * Empty = any kind.
+   */
+  moveKinds?:
+    | (
+        | 'local-household'
+        | 'intercity-household'
+        | 'office'
+        | 'vehicle'
+        | 'labour-only'
+        | 'single-item'
+        | 'international'
+      )[]
+    | null;
   /**
    * Leads included
    */
@@ -2026,13 +2038,17 @@ export interface LeadPackage {
    */
   validityDays: number;
   /**
-   * ₹, before GST
+   * ₹ (see "Price includes GST" below)
    */
   price: number;
   /**
    * GST %
    */
   gstRate: number;
+  /**
+   * Ticked: the partner pays exactly the price (GST is inside it). Not ticked: GST is added on top.
+   */
+  priceIncludesGst?: boolean | null;
   /**
    * Optional: most leads per day from this package
    */
@@ -3696,12 +3712,14 @@ export interface LeadPackagesSelect<T extends boolean = true> {
   name?: T;
   tier?: T;
   description?: T;
-  moveKinds?: T;
   cities?: T;
+  maxCities?: T;
+  moveKinds?: T;
   leadCount?: T;
   validityDays?: T;
   price?: T;
   gstRate?: T;
+  priceIncludesGst?: T;
   maxPerDay?: T;
   badLeadAllowancePct?: T;
   highlights?:

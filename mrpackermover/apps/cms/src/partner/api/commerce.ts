@@ -1,6 +1,7 @@
 import type { Endpoint, PayloadRequest } from 'payload';
 import type { PartnerDoc } from '../auth.js';
-import { ORDER_STATUS } from '../constants.js';
+import { MOVE_KINDS, ORDER_STATUS } from '../constants.js';
+import { placeIndex } from '../../lib/lead-classify.js';
 import { marketSettings } from '../settings.js';
 import { ledger } from '../ledger.js';
 import { saveUpload } from './account.js';
@@ -27,32 +28,56 @@ import { adminUrl, alertStaff } from '../staff-alerts.js';
 type Row = Record<string, unknown>;
 const rupees = (n: number) => Math.round(n);
 
-async function packageOut(req: PayloadRequest, p: Row) {
-  const price = Number(p.price ?? 0);
+/** Price, GST and total for a package: the price is typed before GST, or including it. */
+export function priceOf(p: Row): {
+  price: number;
+  gstRate: number;
+  gstAmount: number;
+  total: number;
+} {
+  const entered = Number(p.price ?? 0);
   const gstRate = Number(p.gstRate ?? 0);
-  const gstAmount = rupees((price * gstRate) / 100);
+  if (p.priceIncludesGst) {
+    const price = rupees((entered * 100) / (100 + gstRate));
+    return { price, gstRate, gstAmount: entered - price, total: entered };
+  }
+  const gstAmount = rupees((entered * gstRate) / 100);
+  return { price: entered, gstRate, gstAmount, total: entered + gstAmount };
+}
+
+const KINDS = MOVE_KINDS.filter((k) => k.value !== 'other').map((k) => k.value as string);
+
+async function packageOut(req: PayloadRequest, p: Row) {
   const leads = Number(p.leadCount ?? 0);
+  const money = priceOf(p);
+  const cities = (
+    await Promise.all(((p.cities as unknown[]) ?? []).map((c) => cityRef(req, c)))
+  ).filter(Boolean) as { id: number; name: string }[];
+  const kinds = (p.moveKinds as string[]) ?? [];
   return {
     id: Number(p.id),
     name: String(p.name),
     tier: (p.tier as string) ?? null,
     description: (p.description as string) ?? null,
-    moveKinds: (p.moveKinds as string[]) ?? [],
-    cities: await Promise.all(((p.cities as unknown[]) ?? []).map((c) => cityRef(req, c))),
+    // What the partner picks when buying: from these, or from all when `any…` is true.
+    cities,
+    anyCity: cities.length === 0,
+    maxCities: (p.maxCities as number) ?? null,
+    moveKinds: kinds.length ? kinds : KINDS,
+    anyMoveKind: kinds.length === 0,
     leadCount: leads,
     validityDays: Number(p.validityDays ?? 0),
-    price,
-    gstRate,
-    gstAmount,
-    total: price + gstAmount,
-    pricePerLead: leads ? rupees(price / leads) : null,
+    ...money,
+    priceIncludesGst: Boolean(p.priceIncludesGst),
+    // Per lead, on the price as typed (e.g. ₹6,000 / 60 leads = ₹100).
+    pricePerLead: leads ? rupees(Number(p.price ?? 0) / leads) : null,
     maxPerDay: (p.maxPerDay as number) ?? null,
     badLeadAllowancePct: Number(p.badLeadAllowancePct ?? 0),
     highlights: ((p.highlights as { text: string }[]) ?? []).map((h) => h.text),
   };
 }
 
-/** Packages this partner can buy: active, in their cities and kinds of move. */
+/** Packages this partner can buy: active, and (when set) for their cities and kinds of move. */
 async function packagesFor(req: PayloadRequest, partner: PartnerDoc): Promise<Row[]> {
   const all = (
     await req.payload.find({
@@ -67,13 +92,16 @@ async function packagesFor(req: PayloadRequest, partner: PartnerDoc): Promise<Ro
   ).docs as unknown as Row[];
   const cities = ((partner.serviceCities as unknown[]) ?? []).map(idOf);
   const kinds = (partner.moveKinds as string[]) ?? [];
-  // A partner who has not set cities/kinds yet sees everything (and is reminded to set them).
-  return all.filter(
-    (p) =>
-      (!cities.length ||
-        ((p.cities as unknown[]) ?? []).map(idOf).some((c) => cities.includes(c))) &&
-      (!kinds.length || ((p.moveKinds as string[]) ?? []).some((k) => kinds.includes(k))),
-  );
+  // A package with no city/kind list is for everyone; a partner who has not set their own
+  // cities/kinds yet sees every package.
+  return all.filter((p) => {
+    const pc = ((p.cities as unknown[]) ?? []).map(idOf);
+    const pk = (p.moveKinds as string[]) ?? [];
+    return (
+      (!cities.length || !pc.length || pc.some((c) => cities.includes(c))) &&
+      (!kinds.length || !pk.length || pk.some((k) => kinds.includes(k)))
+    );
+  });
 }
 
 /** How to pay, shown with an order that is waiting for payment. */
@@ -185,6 +213,35 @@ const createOrder: Endpoint = {
       (x) => String(x.id) === String(idOf(b.packageId)),
     );
     if (!p) return fail('package-not-available', 'This package is not available for you.');
+
+    // The partner's picks: cities and kinds of move (several of each).
+    const fields: Record<string, string> = {};
+    const index = await placeIndex(req.payload);
+    const allowedCities = ((p.cities as unknown[]) ?? []).map((c) => String(idOf(c)));
+    const allowedKinds = ((p.moveKinds as string[]) ?? []).length
+      ? (p.moveKinds as string[])
+      : KINDS;
+    const pickList = (v: unknown) =>
+      [...new Set((Array.isArray(v) ? v : []).map((x) => String(idOf(x) ?? '')))].filter(Boolean);
+    let cities = pickList(b.cities);
+    let kinds = pickList(b.moveKinds);
+    if (!cities.length && allowedCities.length === 1) cities = allowedCities;
+    if (!kinds.length && allowedKinds.length === 1) kinds = [...allowedKinds];
+    const maxCities = Number(p.maxCities) || 0;
+    if (!cities.length) fields.cities = 'Pick at least one city.';
+    else if (cities.some((c) => index.byId.get(c)?.type !== 'city'))
+      fields.cities = 'Pick cities from the list.';
+    else if (allowedCities.length && cities.some((c) => !allowedCities.includes(c)))
+      fields.cities = 'This package is not sold in one of those cities.';
+    else if (maxCities && cities.length > maxCities)
+      fields.cities = `Pick up to ${maxCities} ${maxCities === 1 ? 'city' : 'cities'}.`;
+    if (!kinds.length) fields.moveKinds = 'Pick at least one kind of move.';
+    else if (kinds.some((k) => !allowedKinds.includes(k)))
+      fields.moveKinds = 'This package does not cover one of those kinds of move.';
+    if (Object.keys(fields).length) {
+      return fail('validation', 'Please choose your cities and kinds of move.', fields);
+    }
+
     const open = await req.payload.count({
       collection: 'partner-subscriptions',
       where: {
@@ -205,8 +262,8 @@ const createOrder: Endpoint = {
         package: out.id,
         packageName: out.name,
         tier: out.tier,
-        moveKinds: out.moveKinds,
-        cities: out.cities.filter(Boolean).map((c) => c!.id),
+        moveKinds: kinds,
+        cities: cities.map(Number),
         leadCount: out.leadCount,
         validityDays: out.validityDays,
         maxPerDay: out.maxPerDay,

@@ -380,9 +380,19 @@ try {
   );
   const blocked = await call('GET', '/packages', tC);
   check('an unverified partner can still see packages', blocked.status === 200);
+  const noKind = await call('POST', '/orders', tA, { packageId: pkg.id });
+  check(
+    'buying asks which kinds of move (the city is filled in when there is only one)',
+    noKind.status === 422 &&
+      Boolean(noKind.body.error?.fields?.moveKinds) &&
+      !noKind.body.error?.fields?.cities,
+  );
   const orders: J[] = [];
   for (const t of [tA, tB]) {
-    const o = await call('POST', '/orders', t, { packageId: pkg.id });
+    const o = await call('POST', '/orders', t, {
+      packageId: pkg.id,
+      moveKinds: ['local-household', 'intercity-household'],
+    });
     orders.push(o.body.data);
   }
   check(
@@ -416,6 +426,72 @@ try {
     'staff approve: the package starts, with its end date and leads',
     approved?.status === 'active' && approved?.leads?.left === 10 && approved?.daysLeft === 30,
   );
+  /* 3b. A package where the partner picks cities: ₹6,000 for 60 leads, GST included */
+  const otherCity = (
+    await payload.find({
+      collection: 'locations',
+      where: { and: [{ type: { equals: 'city' } }, { id: { not_equals: noida.id } }] } as never,
+      limit: 2,
+      depth: 0,
+      draft: true,
+      overrideAccess: true,
+    })
+  ).docs as J[];
+  const pick = await payload.create({
+    collection: 'lead-packages',
+    data: {
+      name: PKG,
+      tier: 'starter',
+      leadCount: 60,
+      validityDays: 60,
+      price: 6000,
+      priceIncludesGst: true,
+      gstRate: 18,
+      maxCities: 2,
+      active: true,
+    } as never,
+    overrideAccess: true,
+  });
+  const pickOut = ((await call('GET', '/packages', tA)).body.data ?? []).find(
+    (x: J) => x.id === pick.id,
+  );
+  check(
+    'a "pick your cities" package: any city, any kind, GST inside the price',
+    pickOut?.anyCity === true &&
+      pickOut?.maxCities === 2 &&
+      pickOut?.moveKinds?.length >= 6 &&
+      pickOut?.total === 6000 &&
+      pickOut?.gstAmount === 915 &&
+      pickOut?.price === 5085 &&
+      pickOut?.pricePerLead === 100,
+    JSON.stringify(
+      pickOut && { total: pickOut.total, gst: pickOut.gstAmount, per: pickOut.pricePerLead },
+    ),
+  );
+  const tooMany = await call('POST', '/orders', tA, {
+    packageId: pick.id,
+    cities: [noida.id, ...otherCity.map((c) => c.id)],
+    moveKinds: ['local-household'],
+  });
+  check(
+    'no more cities than the package allows',
+    tooMany.status === 422 && /up to 2/.test(tooMany.body.error?.fields?.cities ?? ''),
+  );
+  const picked = await call('POST', '/orders', tA, {
+    packageId: pick.id,
+    cities: [noida.id, otherCity[0]!.id],
+    moveKinds: ['local-household', 'office'],
+  });
+  check(
+    'the order keeps the cities and kinds the partner picked, and the price to pay',
+    picked.status === 201 &&
+      picked.body.data?.cities?.length === 2 &&
+      picked.body.data?.moveKinds?.join(',') === 'local-household,office' &&
+      picked.body.data?.total === 6000 &&
+      picked.body.data?.payWith?.amount === 6000,
+  );
+  await call('POST', `/orders/${picked.body.data?.id}/cancel`, tA);
+
   await wait(800);
   const n1 = await call('GET', '/notifications', tA);
   check(
@@ -446,6 +522,9 @@ try {
     } as never,
     overrideAccess: true,
   });
+  // The CMS server keeps these settings for 15 seconds; this test changes them from
+  // another process, so give the server's copy time to expire.
+  await wait(16000);
   // C verified too now, with no package: must never get the lead.
   await payload.update({
     collection: 'partners',
@@ -719,6 +798,9 @@ try {
     } as never,
     overrideAccess: true,
   });
+  // The CMS server keeps these settings for 15 seconds; this test changes them from
+  // another process, so give the server's copy time to expire.
+  await wait(16000);
   const keepLead = async (suffix: string, extra: Record<string, unknown> = {}) => {
     const created = (await payload.create({
       collection: 'leads',
@@ -1125,7 +1207,13 @@ try {
     overrideAccess: true,
     user: admin as never,
   });
-  const oD = (await call('POST', '/orders', tD, { packageId: pkg.id })).body.data;
+  const oD = (
+    await call('POST', '/orders', tD, {
+      packageId: pkg.id,
+      cities: [noida.id],
+      moveKinds: ['local-household'],
+    })
+  ).body.data;
   await upload(`/orders/${oD?.id}/payment`, tD, { utr: 'UTR998877665', method: 'upi' });
   const beforeA = (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data?.leads?.total;
   await payload.update({
@@ -1216,7 +1304,7 @@ try {
   /* 13c. The Partner desk */
   const { deskTodos, demandByCity } = await import('../partner/desk.js');
   await upload(
-    `/orders/${(await call('POST', '/orders', tC, { packageId: pkg.id })).body.data?.id}/payment`,
+    `/orders/${(await call('POST', '/orders', tC, { packageId: pkg.id, moveKinds: ['local-household', 'intercity-household'] })).body.data?.id}/payment`,
     tC,
     {
       utr: 'UTR55554444333',

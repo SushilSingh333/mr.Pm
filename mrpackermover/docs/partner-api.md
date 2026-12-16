@@ -350,36 +350,69 @@ Use it to show the profile photo, a document thumbnail, or a payment screenshot.
 ```json
 {
   "id": 3,
-  "name": "Local Household 50",
+  "name": "Starter 60",
   "tier": "starter",
-  "description": "50 local home-move leads in your city",
-  "moveKinds": ["local-household"],
-  "cities": [{ "id": 12, "name": "Noida" }],
-  "leadCount": 50,
+  "description": "60 leads in the cities you choose",
+  "cities": [],
+  "anyCity": true,
+  "maxCities": 3,
+  "moveKinds": [
+    "local-household",
+    "intercity-household",
+    "office",
+    "vehicle",
+    "labour-only",
+    "single-item",
+    "international"
+  ],
+  "anyMoveKind": true,
+  "leadCount": 60,
   "validityDays": 60,
-  "price": 6000,
+  "price": 5085,
   "gstRate": 18,
-  "gstAmount": 1080,
-  "total": 7080,
-  "pricePerLead": 120,
+  "gstAmount": 915,
+  "total": 6000,
+  "priceIncludesGst": true,
+  "pricePerLead": 100,
   "maxPerDay": null,
   "badLeadAllowancePct": 15,
   "highlights": ["Each lead shared with at most 2 movers"]
 }
 ```
 
-Only packages for the partner's `serviceCities` and `moveKinds` are returned.
+**The partner picks their cities and kinds of move when buying** (several of each):
+
+- **Cities:** when `anyCity` is `true`, offer every city from `/meta.cities`; otherwise only
+  `cities`. At most `maxCities` (`null` = no limit). Show a searchable multi-select with chips.
+- **Kinds of move:** offer `moveKinds` (labels from `/meta.moveKinds`), multi-select.
+- If a list has exactly one option, pre-select it.
+
+Money: `total` is what they pay. `price` is before GST and `gstAmount` the GST. When
+`priceIncludesGst` is `true` the GST is inside the advertised price (₹6,000 = ₹5,085 + ₹915
+GST); otherwise it is added on top. `pricePerLead` is the advertised price ÷ leads (₹6,000 ÷
+60 = ₹100). Show the package card as: **60 leads · ₹6,000** (`total`), "₹100 per lead",
+"incl. GST" or "+ ₹… GST".
+
+Packages are shown when they match the partner's profile cities/kinds (or have no list).
 
 #### `GET /packages/:id` → `Package`
 
 #### `POST /orders`
 
 ```json
-{ "packageId": 3 }
+{
+  "packageId": 3,
+  "cities": [12, 9],
+  "moveKinds": ["local-household", "office"]
+}
 ```
 
-→ `201` `Order` (below). At most 3 orders can be waiting (unpaid or payment being checked) at
-a time (`409 conflict`).
+`cities` (city ids) and `moveKinds` are required, unless the package offers only one option
+(then it is filled in). The partner's leads come from exactly these cities and kinds of move.
+Mistakes → `422` with `fields.cities` / `fields.moveKinds` (e.g. "Pick up to 3 cities.").
+
+→ `201` `Order` (below; its `cities` and `moveKinds` are what they picked). At most 3 orders
+can be waiting (unpaid or payment being checked) at a time (`409 conflict`).
 
 #### `GET /orders?status=active,exhausted&page=1` → `Order[]`
 
@@ -991,7 +1024,7 @@ which optional menu items to show (Refer a friend is switched on by our team in 
 | Onboarding: business, cities, kinds of move | `PATCH /me`                                                                                                        |
 | Documents (KYC)                             | `GET /me/documents`, `POST /me/documents`                                                                          |
 | Home                                        | `GET /home`                                                                                                        |
-| Packages                                    | `GET /packages` → `POST /orders`                                                                                   |
+| Packages                                    | `GET /packages` → pick cities + kinds → `POST /orders`                                                             |
 | Pay                                         | Order `payWith` → `POST /orders/:id/payment`                                                                       |
 | My packages / orders                        | `GET /orders`, `GET /orders/:id`                                                                                   |
 | Leads (tabs, search)                        | `GET /leads`                                                                                                       |
@@ -1085,14 +1118,19 @@ export interface Package {
   name: string;
   tier: string | null;
   description: string | null;
-  moveKinds: string[];
+  /** Choices for the partner: cities (empty + anyCity = all of /meta.cities) and kinds. */
   cities: City[];
+  anyCity: boolean;
+  maxCities: number | null;
+  moveKinds: string[];
+  anyMoveKind: boolean;
   leadCount: number;
   validityDays: number;
   price: number;
   gstRate: number;
   gstAmount: number;
   total: number;
+  priceIncludesGst: boolean;
   pricePerLead: number | null;
   maxPerDay: number | null;
   badLeadAllowancePct: number;

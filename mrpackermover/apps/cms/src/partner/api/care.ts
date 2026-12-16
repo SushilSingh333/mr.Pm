@@ -492,8 +492,11 @@ const createLeadRequest: Endpoint = {
       ).docs as unknown as Row[];
       const matching = packages.filter(
         (p) =>
-          ((p.cities as unknown[]) ?? []).some((c) => cities.includes(String(idOf(c)))) &&
-          (!kinds.length || ((p.moveKinds as string[]) ?? []).some((k) => kinds.includes(k))),
+          (!((p.cities as unknown[]) ?? []).length ||
+            ((p.cities as unknown[]) ?? []).some((c) => cities.includes(String(idOf(c))))) &&
+          (!kinds.length ||
+            !((p.moveKinds as string[]) ?? []).length ||
+            ((p.moveKinds as string[]) ?? []).some((k) => kinds.includes(k))),
       ).length;
       alertStaff(req.payload, partner.id, {
         title: `Lead request: ${partner.businessName}`,

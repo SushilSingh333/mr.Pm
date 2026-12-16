@@ -3,12 +3,13 @@ import { isRole } from '../../access/index.js';
 import { MOVE_KINDS, PACKAGE_TIERS, options } from '../constants.js';
 
 /**
- * The price list partners buy from. Keep it short: a few packages per city, three tiers.
+ * The price list partners buy from: e.g. 60 leads for ₹6,000, 130 for ₹11,000.
  *
- * A package covers some kinds of move in some cities. A partner sees only packages for
- * their own service cities and kinds of move. Prices are whole rupees before GST; the app
- * shows GST and the total. Changing a package never changes an order already placed: each
- * order copies the package at the moment of buying (Partner subscriptions).
+ * The partner PICKS their cities and kinds of move when buying (several of each), from the
+ * choices set here (empty = any). The order keeps what they picked, and their leads come
+ * from exactly those. The price is whole rupees, before GST or including it ("Price includes
+ * GST"); the app shows GST and the total. Changing a package never changes an order already
+ * placed: each order copies the package at the moment of buying (Partner orders).
  */
 const staff: Access = ({ req }) => isRole(req, 'admin', 'handler');
 
@@ -18,7 +19,7 @@ export const LeadPackages: CollectionConfig = {
   admin: {
     group: 'Partners',
     useAsTitle: 'name',
-    defaultColumns: ['name', 'tier', 'leadCount', 'price', 'validityDays', 'active'],
+    defaultColumns: ['name', 'leadCount', 'price', 'validityDays', 'sortOrder', 'active'],
     description: 'The packages partners can buy in the app.',
     hidden: ({ user }) => !['admin', 'handler'].includes(String((user as { role?: string })?.role)),
   },
@@ -45,21 +46,48 @@ export const LeadPackages: CollectionConfig = {
     },
     { name: 'description', type: 'textarea', maxLength: 500 },
     {
-      name: 'moveKinds',
-      type: 'select',
-      hasMany: true,
-      required: true,
-      options: options(MOVE_KINDS.filter((k) => k.value !== 'other')),
-      admin: { description: 'Kinds of move this package gives leads for.' },
-    },
-    {
-      name: 'cities',
-      type: 'relationship',
-      relationTo: 'locations',
-      hasMany: true,
-      required: true,
-      filterOptions: { type: { equals: 'city' } },
-      admin: { description: 'Cities it is sold in (a lead counts when it starts in one of them).' },
+      type: 'collapsible',
+      label: 'What the partner picks when buying',
+      admin: {
+        description:
+          'The partner chooses their cities and kinds of move (several of each) when they buy. Leave a list empty to let them pick from all.',
+      },
+      fields: [
+        {
+          name: 'cities',
+          type: 'relationship',
+          relationTo: 'locations',
+          hasMany: true,
+          label: 'Cities they can pick from',
+          filterOptions: { type: { equals: 'city' } },
+          admin: {
+            allowCreate: false,
+            description:
+              'Empty = any city. A lead counts when its pickup is in one of the cities they pick.',
+          },
+        },
+        {
+          type: 'row',
+          fields: [
+            {
+              name: 'maxCities',
+              type: 'number',
+              min: 1,
+              max: 50,
+              label: 'Most cities they can pick',
+              admin: { width: '50%', description: 'Empty = no limit.' },
+            },
+            {
+              name: 'moveKinds',
+              type: 'select',
+              hasMany: true,
+              label: 'Kinds of move they can pick from',
+              options: options(MOVE_KINDS.filter((k) => k.value !== 'other')),
+              admin: { width: '50%', description: 'Empty = any kind.' },
+            },
+          ],
+        },
+      ],
     },
     {
       type: 'row',
@@ -86,7 +114,7 @@ export const LeadPackages: CollectionConfig = {
           type: 'number',
           required: true,
           min: 0,
-          admin: { width: '25%', description: '₹, before GST' },
+          admin: { width: '25%', description: '₹ (see "Price includes GST" below)' },
         },
         {
           name: 'gstRate',
@@ -98,6 +126,16 @@ export const LeadPackages: CollectionConfig = {
           admin: { width: '25%', description: 'GST %' },
         },
       ],
+    },
+    {
+      name: 'priceIncludesGst',
+      type: 'checkbox',
+      defaultValue: false,
+      label: 'Price includes GST',
+      admin: {
+        description:
+          'Ticked: the partner pays exactly the price (GST is inside it). Not ticked: GST is added on top.',
+      },
     },
     {
       type: 'row',

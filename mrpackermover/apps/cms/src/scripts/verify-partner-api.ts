@@ -380,13 +380,41 @@ try {
   );
   const blocked = await call('GET', '/packages', tC);
   check('an unverified partner can still see packages', blocked.status === 200);
-  const noKind = await call('POST', '/orders', tA, { packageId: pkg.id });
+  // The app saves the partner's cities with PATCH /me and sends only the package: the
+  // order uses the profile (reported by the app team, 17 Dec 2026).
+  const fromProfile = await call('POST', '/orders', tA, { packageId: pkg.id });
   check(
-    'buying asks which kinds of move (the city is filled in when there is only one)',
-    noKind.status === 422 &&
-      Boolean(noKind.body.error?.fields?.moveKinds) &&
-      !noKind.body.error?.fields?.cities,
+    'an order without picks uses the cities and kinds saved on the profile',
+    fromProfile.status === 201 &&
+      fromProfile.body.data?.cities?.[0]?.name === 'Noida' &&
+      fromProfile.body.data?.moveKinds?.length === 2,
+    `${fromProfile.status} ${JSON.stringify(fromProfile.body.error ?? '')}`,
   );
+  await call('POST', `/orders/${fromProfile.body.data?.id}/cancel`, tA);
+  const byName = await call('POST', '/orders', tA, {
+    packageId: pkg.id,
+    cities: ['noida'],
+    moveKinds: ['Home move, local'],
+  });
+  check(
+    'cities and kinds can also be sent by name',
+    byName.status === 201 && byName.body.data?.moveKinds?.join() === 'local-household',
+    `${byName.status} ${JSON.stringify(byName.body.error ?? '')}`,
+  );
+  await call('POST', `/orders/${byName.body.data?.id}/cancel`, tA);
+  await call('PATCH', '/me', tC, { serviceCities: [], moveKinds: [] });
+  const noArea = await call('POST', '/orders', tC, { packageId: pkg.id });
+  check(
+    'no picks and an empty profile: 409 service-area-required (asks for the kinds of move)',
+    noArea.status === 409 &&
+      noArea.body.error?.code === 'service-area-required' &&
+      Boolean(noArea.body.error?.fields?.moveKinds),
+    `${noArea.status} ${JSON.stringify(noArea.body.error ?? '')}`,
+  );
+  await call('PATCH', '/me', tC, {
+    serviceCities: [noida.id],
+    moveKinds: ['local-household', 'intercity-household'],
+  });
   const orders: J[] = [];
   for (const t of [tA, tB]) {
     const o = await call('POST', '/orders', t, {

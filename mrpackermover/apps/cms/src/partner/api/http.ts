@@ -33,6 +33,7 @@ export type ErrorCode =
   | 'rate-limited'
   | 'locked'
   | 'package-not-available'
+  | 'service-area-required'
   | 'report-window-closed'
   | 'already-reported'
   | 'server';
@@ -48,6 +49,7 @@ const STATUS: Record<ErrorCode, number> = {
   'rate-limited': 429,
   locked: 423,
   'package-not-available': 409,
+  'service-area-required': 409,
   'report-window-closed': 409,
   'already-reported': 409,
   server: 500,

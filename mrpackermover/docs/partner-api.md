@@ -61,6 +61,7 @@ show each message under its input.
 | 404  | `not-found`                                 | Item gone (e.g. a lead taken back) → go back to the list            |
 | 409  | `conflict`                                  | E.g. phone already registered, order not in the right state         |
 | 409  | `package-not-available`                     | Package no longer sold for this partner → refresh packages          |
+| 409  | `service-area-required`                     | The partner has no cities / kinds of move yet → show the picker     |
 | 409  | `report-window-closed` / `already-reported` | Bad-lead report not possible                                        |
 | 422  | `validation`                                | Show `fields` messages                                              |
 | 423  | `locked`                                    | Too many wrong passwords → show message (try in 15 min)             |
@@ -407,9 +408,24 @@ Packages are shown when they match the partner's profile cities/kinds (or have n
 }
 ```
 
-`cities` (city ids) and `moveKinds` are required, unless the package offers only one option
-(then it is filled in). The partner's leads come from exactly these cities and kinds of move.
-Mistakes → `422` with `fields.cities` / `fields.moveKinds` (e.g. "Pick up to 3 cities.").
+**Where the picks come from:**
+
+1. `cities` / `moveKinds` sent with the order (ids like `12`, or names like `"Noida"` /
+   `"Home move, local"`; an array or a comma-separated string). Best: send them.
+2. If not sent: the partner's profile (`serviceCities` / `moveKinds` from `PATCH /me`),
+   limited to what the package offers.
+3. If the package offers only one option, it is filled in.
+
+The partner's leads come from exactly these cities and kinds of move, and their profile is
+updated to include them.
+
+Refusals:
+
+- `409 service-area-required`: nothing sent and the profile has no cities or no kinds →
+  show the city / kind picker (`fields` says which is missing).
+- `409 package-not-available`: their area is set but this package covers none of it.
+- `422 validation`: what was picked is wrong, e.g. more cities than `maxCities`
+  (`fields.cities`: "This package covers up to 3 cities. Pick which ones.").
 
 → `201` `Order` (below; its `cities` and `moveKinds` are what they picked). At most 3 orders
 can be waiting (unpaid or payment being checked) at a time (`409 conflict`).

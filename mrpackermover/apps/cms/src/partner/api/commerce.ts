@@ -214,32 +214,94 @@ const createOrder: Endpoint = {
     );
     if (!p) return fail('package-not-available', 'This package is not available for you.');
 
-    // The partner's picks: cities and kinds of move (several of each).
+    // The partner's picks: cities and kinds of move (several of each). Sent with the order
+    // (`cities`, `moveKinds`); when the app does not send them, the cities and kinds saved on
+    // the partner's profile (PATCH /me) are used, limited to what this package offers.
     const fields: Record<string, string> = {};
     const index = await placeIndex(req.payload);
     const allowedCities = ((p.cities as unknown[]) ?? []).map((c) => String(idOf(c)));
     const allowedKinds = ((p.moveKinds as string[]) ?? []).length
       ? (p.moveKinds as string[])
       : KINDS;
-    const pickList = (v: unknown) =>
-      [...new Set((Array.isArray(v) ? v : []).map((x) => String(idOf(x) ?? '')))].filter(Boolean);
-    let cities = pickList(b.cities);
-    let kinds = pickList(b.moveKinds);
+    const items = (v: unknown): unknown[] =>
+      Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : v == null ? [] : [v];
+    const cityByName = new Map(
+      [...index.byId.values()]
+        .filter((c) => c.type === 'city')
+        .map((c) => [c.name.trim().toLowerCase(), String(c.id)]),
+    );
+    // Ids (12, "12", {id: 12}) or names ("Noida"), so any reasonable shape works.
+    const cityList = (v: unknown): string[] => [
+      ...new Set(
+        items(v)
+          .map((x) => {
+            const id = idOf(x)?.trim() ?? '';
+            if (/^\d+$/.test(id)) return id;
+            const name = typeof x === 'object' && x ? (x as { name?: unknown }).name : x;
+            return (
+              cityByName.get(
+                String(name ?? '')
+                  .trim()
+                  .toLowerCase(),
+              ) ?? id
+            );
+          })
+          .filter(Boolean),
+      ),
+    ];
+    const kindList = (v: unknown): string[] => [
+      ...new Set(
+        items(v)
+          .map((x) => {
+            const raw = String(
+              typeof x === 'object' && x ? ((x as { value?: unknown }).value ?? '') : (x ?? ''),
+            ).trim();
+            return (
+              MOVE_KINDS.find((k) => k.value === raw || k.label.toLowerCase() === raw.toLowerCase())
+                ?.value ?? raw
+            );
+          })
+          .filter(Boolean),
+      ),
+    ];
+    const sentCities = cityList(b.cities ?? b.cityIds ?? b.serviceCities);
+    const sentKinds = kindList(b.moveKinds ?? b.kinds);
+    const profileCities = ((partner.serviceCities as unknown[]) ?? []).map((c) => String(idOf(c)));
+    const profileKinds = (partner.moveKinds as string[]) ?? [];
+    let cities = sentCities.length
+      ? sentCities
+      : profileCities.filter((c) => !allowedCities.length || allowedCities.includes(c));
+    let kinds = sentKinds.length ? sentKinds : profileKinds.filter((k) => allowedKinds.includes(k));
     if (!cities.length && allowedCities.length === 1) cities = allowedCities;
     if (!kinds.length && allowedKinds.length === 1) kinds = [...allowedKinds];
+
+    if (!cities.length || !kinds.length) {
+      // Nothing sent and nothing on the profile: we do not know where they work yet.
+      const noCities = !cities.length && !profileCities.length;
+      const noKinds = !kinds.length && !profileKinds.length;
+      if (noCities || noKinds) {
+        return fail('service-area-required', 'Choose the cities and kinds of move you work in.', {
+          ...(noCities ? { cities: 'Pick at least one city.' } : {}),
+          ...(noKinds ? { moveKinds: 'Pick at least one kind of move.' } : {}),
+        });
+      }
+      // Their area is set, but this package covers none of it.
+      return fail(
+        'package-not-available',
+        'This package does not cover your cities or kinds of move.',
+      );
+    }
     const maxCities = Number(p.maxCities) || 0;
-    if (!cities.length) fields.cities = 'Pick at least one city.';
-    else if (cities.some((c) => index.byId.get(c)?.type !== 'city'))
+    if (cities.some((c) => index.byId.get(c)?.type !== 'city'))
       fields.cities = 'Pick cities from the list.';
     else if (allowedCities.length && cities.some((c) => !allowedCities.includes(c)))
       fields.cities = 'This package is not sold in one of those cities.';
     else if (maxCities && cities.length > maxCities)
-      fields.cities = `Pick up to ${maxCities} ${maxCities === 1 ? 'city' : 'cities'}.`;
-    if (!kinds.length) fields.moveKinds = 'Pick at least one kind of move.';
-    else if (kinds.some((k) => !allowedKinds.includes(k)))
+      fields.cities = `This package covers up to ${maxCities} ${maxCities === 1 ? 'city' : 'cities'}. Pick which ones.`;
+    if (kinds.some((k) => !allowedKinds.includes(k)))
       fields.moveKinds = 'This package does not cover one of those kinds of move.';
     if (Object.keys(fields).length) {
-      return fail('validation', 'Please choose your cities and kinds of move.', fields);
+      return fail('validation', 'Please check your cities and kinds of move.', fields);
     }
 
     const open = await req.payload.count({
@@ -276,6 +338,23 @@ const createOrder: Endpoint = {
       } as never,
       overrideAccess: true,
     })) as unknown as Row;
+    // Their profile now includes the cities and kinds they bought for.
+    const addCities = cities.filter((c) => !profileCities.includes(c));
+    const addKinds = kinds.filter((k) => !profileKinds.includes(k));
+    if (addCities.length || addKinds.length) {
+      await req.payload
+        .update({
+          collection: 'partners',
+          id: partner.id,
+          data: {
+            serviceCities: [...profileCities, ...addCities].map(Number),
+            moveKinds: [...profileKinds, ...addKinds],
+          } as never,
+          depth: 0,
+          overrideAccess: true,
+        })
+        .catch(() => undefined);
+    }
     await ledger(req.payload, {
       partner: partner.id,
       subscription: order.id as number,

@@ -2,7 +2,8 @@ import type { Endpoint, PayloadRequest } from 'payload';
 import type { PartnerDoc } from '../auth.js';
 import { MOVE_KINDS, ORDER_STATUS } from '../constants.js';
 import { placeIndex } from '../../lib/lead-classify.js';
-import { marketSettings } from '../settings.js';
+import { liveCities } from '../cities.js';
+import { marketSettings, paymentsReady } from '../settings.js';
 import { ledger } from '../ledger.js';
 import { saveUpload } from './account.js';
 import {
@@ -72,6 +73,7 @@ async function packageOut(req: PayloadRequest, p: Row) {
     // Per lead, on the price as typed (e.g. ₹6,000 / 60 leads = ₹100).
     pricePerLead: leads ? rupees(Number(p.price ?? 0) / leads) : null,
     maxPerDay: (p.maxPerDay as number) ?? null,
+    dailyLeadMin: (p.dailyLeadMin as number) || null,
     badLeadAllowancePct: Number(p.badLeadAllowancePct ?? 0),
     highlights: ((p.highlights as { text: string }[]) ?? []).map((h) => h.text),
   };
@@ -138,6 +140,7 @@ export async function orderOut(req: PayloadRequest, o: Row) {
     orderNumber: String(o.orderNumber),
     status,
     statusLabel: ORDER_STATUS.find((s) => s.value === status)?.label ?? status,
+    dailyLeadMin: (o.dailyLeadMin as number) || null,
     packageId: idOf(o.package) ? Number(idOf(o.package)) : null,
     packageName: String(o.packageName),
     moveKinds: (o.moveKinds as string[]) ?? [],
@@ -213,6 +216,14 @@ const createOrder: Endpoint = {
       (x) => String(x.id) === String(idOf(b.packageId)),
     );
     if (!p) return fail('package-not-available', 'This package is not available for you.');
+    // No way to pay yet (Payment details empty): say so instead of an order nobody can pay.
+    const settings = await marketSettings(req.payload);
+    if (!paymentsReady(settings)) {
+      return fail(
+        'payments-not-ready',
+        `Buying packages in the app opens soon.${settings.supportPhone ? ` Please call us on ${settings.supportPhone} to buy one now.` : ' Please contact support to buy one now.'}`,
+      );
+    }
 
     // The partner's picks: cities and kinds of move (several of each). Sent with the order
     // (`cities`, `moveKinds`); when the app does not send them, the cities and kinds saved on
@@ -267,21 +278,32 @@ const createOrder: Endpoint = {
     const sentCities = cityList(b.cities ?? b.cityIds ?? b.serviceCities);
     const sentKinds = kindList(b.moveKinds ?? b.kinds);
     const profileCities = ((partner.serviceCities as unknown[]) ?? []).map((c) => String(idOf(c)));
+    // A package with no city list offers the cities live on our website (where leads come from).
+    const live = allowedCities.length
+      ? []
+      : (await liveCities(req.payload)).map((c) => String(c.id));
+    const offered = allowedCities.length ? allowedCities : live;
     const profileKinds = (partner.moveKinds as string[]) ?? [];
-    let cities = sentCities.length
-      ? sentCities
-      : profileCities.filter((c) => !allowedCities.length || allowedCities.includes(c));
+    let cities = sentCities.length ? sentCities : profileCities.filter((c) => offered.includes(c));
     let kinds = sentKinds.length ? sentKinds : profileKinds.filter((k) => allowedKinds.includes(k));
     if (!cities.length && allowedCities.length === 1) cities = allowedCities;
     if (!kinds.length && allowedKinds.length === 1) kinds = [...allowedKinds];
 
     if (!cities.length || !kinds.length) {
       // Nothing sent and nothing on the profile: we do not know where they work yet.
-      const noCities = !cities.length && !profileCities.length;
+      // A package for any city takes only cities live on our website; a profile with none
+      // of those is asked to pick again, with the cities that do get enquiries.
+      const noCities = !cities.length && (!profileCities.length || !allowedCities.length);
       const noKinds = !kinds.length && !profileKinds.length;
       if (noCities || noKinds) {
         return fail('service-area-required', 'Choose the cities and kinds of move you work in.', {
-          ...(noCities ? { cities: 'Pick at least one city.' } : {}),
+          ...(noCities
+            ? {
+                cities: profileCities.length
+                  ? `We do not get enquiries in your cities yet. Pick from: ${(await liveCities(req.payload)).map((c) => c.name).join(', ')}.`
+                  : 'Pick at least one city.',
+              }
+            : {}),
           ...(noKinds ? { moveKinds: 'Pick at least one kind of move.' } : {}),
         });
       }
@@ -296,6 +318,9 @@ const createOrder: Endpoint = {
       fields.cities = 'Pick cities from the list.';
     else if (allowedCities.length && cities.some((c) => !allowedCities.includes(c)))
       fields.cities = 'This package is not sold in one of those cities.';
+    else if (!allowedCities.length && cities.some((c) => !live.includes(c)))
+      fields.cities =
+        'We do not get enquiries in one of those cities yet. Ask for leads there instead (Lead requests).';
     else if (maxCities && cities.length > maxCities)
       fields.cities = `This package covers up to ${maxCities} ${maxCities === 1 ? 'city' : 'cities'}. Pick which ones.`;
     if (kinds.some((k) => !allowedKinds.includes(k)))
@@ -329,6 +354,7 @@ const createOrder: Endpoint = {
         leadCount: out.leadCount,
         validityDays: out.validityDays,
         maxPerDay: out.maxPerDay,
+        dailyLeadMin: out.dailyLeadMin,
         badLeadAllowancePct: out.badLeadAllowancePct,
         price: out.price,
         gstRate: out.gstRate,

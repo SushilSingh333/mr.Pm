@@ -176,6 +176,13 @@ const originalSettings = await payload.findGlobal({
   overrideAccess: true,
 });
 await sweepTestData();
+// Partners can only buy once Payment details are set. The server keeps settings for 15 s.
+await payload.updateGlobal({
+  slug: 'partner-marketplace',
+  data: { upiId: 'mrmoverpacker@testbank', payeeName: 'MrMoverPacker' } as never,
+  overrideAccess: true,
+});
+await wait(16000);
 
 try {
   const noida = (
@@ -367,6 +374,7 @@ try {
       price: 5000,
       gstRate: 18,
       badLeadAllowancePct: 15,
+      dailyLeadMin: 2,
       active: true,
       highlights: [{ text: 'Shared with at most 2 movers' }],
     } as never,
@@ -454,11 +462,71 @@ try {
     'staff approve: the package starts, with its end date and leads',
     approved?.status === 'active' && approved?.leads?.left === 10 && approved?.daysLeft === 30,
   );
+  /* 3a. A daily minimum: the package promises leads every day */
+  const badMin = await payload
+    .create({
+      collection: 'lead-packages',
+      data: {
+        name: PKG,
+        leadCount: 10,
+        validityDays: 30,
+        price: 100,
+        gstRate: 18,
+        maxPerDay: 2,
+        dailyLeadMin: 3,
+        active: false,
+      } as never,
+      overrideAccess: true,
+    })
+    .then(() => '')
+    .catch((e: Error & { data?: unknown }) => `${e.message} ${JSON.stringify(e.data ?? '')}`);
+  check(
+    'a package minimum cannot be more than its "Max leads a day"',
+    /Max leads a day/.test(badMin),
+    badMin,
+  );
+  check(
+    'the package and the order show the daily minimum',
+    mine?.dailyLeadMin === 2 && approved?.dailyLeadMin === 2,
+  );
+  const meMin = (await call('GET', '/me', tA)).body.data;
+  check(
+    'the profile shows the daily minimum, and that leads cannot be paused',
+    meMin?.dailyLeadMin === 2 && meMin?.canPause === false,
+    JSON.stringify({ min: meMin?.dailyLeadMin, canPause: meMin?.canPause }),
+  );
+  const noPause = await call('PATCH', '/me', tA, { paused: true });
+  check(
+    'a partner cannot pause leads while the minimum runs (409 daily-minimum)',
+    noPause.status === 409 && noPause.body.error?.code === 'daily-minimum',
+    `${noPause.status} ${JSON.stringify(noPause.body.error ?? '')}`,
+  );
+  const lowCap = await call('PATCH', '/me', tA, { dailyLeadCap: 1 });
+  const okCap = await call('PATCH', '/me', tA, { dailyLeadCap: 3 });
+  check(
+    'nor set their daily limit below it',
+    lowCap.status === 422 &&
+      Boolean(lowCap.body.error?.fields?.dailyLeadCap) &&
+      okCap.status === 200 &&
+      okCap.body.data?.dailyLeadCap === 3,
+  );
+  await call('PATCH', '/me', tA, { dailyLeadCap: null });
+  check(
+    'Home shows today against the minimum',
+    (await call('GET', '/home', tA)).body.data?.leads?.todayMinimum === 2,
+  );
+
   /* 3b. A package where the partner picks cities: ₹6,000 for 60 leads, GST included */
   const otherCity = (
     await payload.find({
       collection: 'locations',
-      where: { and: [{ type: { equals: 'city' } }, { id: { not_equals: noida.id } }] } as never,
+      where: {
+        and: [
+          { type: { equals: 'city' } },
+          { id: { not_equals: noida.id } },
+          { _status: { equals: 'published' } },
+        ],
+      } as never,
       limit: 2,
       depth: 0,
       draft: true,
@@ -519,6 +587,45 @@ try {
       picked.body.data?.payWith?.amount === 6000,
   );
   await call('POST', `/orders/${picked.body.data?.id}/cancel`, tA);
+  const draftCity = (
+    await payload.find({
+      collection: 'locations',
+      where: { and: [{ type: { equals: 'city' } }, { _status: { equals: 'draft' } }] } as never,
+      limit: 1,
+      depth: 0,
+      draft: true,
+      overrideAccess: true,
+    })
+  ).docs[0] as J | undefined;
+  if (draftCity) {
+    // A profile whose cities are not live: asked to pick again, with the live cities listed.
+    await call('PATCH', '/me', tC, {
+      serviceCities: [draftCity.id],
+      moveKinds: ['local-household'],
+    });
+    const pickAgain = await call('POST', '/orders', tC, { packageId: pick.id });
+    check(
+      'profile cities with no enquiries: 409 service-area-required, listing the live cities',
+      pickAgain.status === 409 &&
+        pickAgain.body.error?.code === 'service-area-required' &&
+        /Pick from: .*Noida/.test(pickAgain.body.error?.fields?.cities ?? ''),
+      `${pickAgain.status} ${JSON.stringify(pickAgain.body.error ?? '')}`,
+    );
+    await call('PATCH', '/me', tC, {
+      serviceCities: [noida.id],
+      moveKinds: ['local-household', 'intercity-household'],
+    });
+    const notLive = await call('POST', '/orders', tA, {
+      packageId: pick.id,
+      cities: [draftCity.id],
+      moveKinds: ['local-household'],
+    });
+    check(
+      'a city not live on our website cannot be bought (no enquiries come from it)',
+      notLive.status === 422 && /enquiries/.test(notLive.body.error?.fields?.cities ?? ''),
+      `${notLive.status} ${JSON.stringify(notLive.body.error ?? '')}`,
+    );
+  }
 
   await wait(800);
   const n1 = await call('GET', '/notifications', tA);
@@ -538,6 +645,7 @@ try {
       otherLeads: 'partners',
       sellLostKept: true,
       neverSellAccountCustomers: true,
+      agreementText: 'Test partner agreement.\n\nLeads are shared with up to 2 movers.',
       referralsEnabled: true,
       referralRewardLeads: 3,
       referralWelcomeLeads: 2,
@@ -912,9 +1020,64 @@ try {
     sim.leads >= 3 && sim.kept >= 1 && sim.toPartners >= 1 && sim.keptBy.length >= 1,
     JSON.stringify({ leads: sim.leads, kept: sim.kept, toPartners: sim.toPartners }),
   );
+  /* 8c. Partners below today's minimum come first */
+  {
+    const { sql: q } = await import('@payloadcms/db-postgres');
+    const dbx = (
+      payload.db as unknown as { drizzle: { execute: (x: unknown) => Promise<unknown> } }
+    ).drizzle;
+    await dbx.execute(
+      q`UPDATE partner_subscriptions SET daily_lead_min = 0 WHERE id = ${Number(orders[0]!.id)}`,
+    );
+    await dbx.execute(
+      q`UPDATE partner_subscriptions SET daily_lead_min = 50 WHERE id = ${Number(orders[1]!.id)}`,
+    );
+    const { candidatesFor } = await import('../partner/engine.js');
+    const cands = await candidatesFor(
+      payload,
+      { pickupCity: noida.id, moveKind: 'local-household', phone: '9811100000' },
+      new Set(),
+    );
+    check(
+      "a partner below today's minimum is served first",
+      cands[0]?.partnerId === pB.id &&
+        cands[0]?.belowMin === true &&
+        cands.some((c) => c.partnerId === pA.id && !c.belowMin),
+      JSON.stringify(cands.map((c) => [c.partnerId, c.belowMin])),
+    );
+    await payload.updateGlobal({
+      slug: 'partner-marketplace',
+      data: {
+        keepRules: [{ cities: [noida.id], enabled: true }],
+        fillDailyMinimums: true,
+      } as never,
+      overrideAccess: true,
+    });
+    await wait(16000);
+    const k4 = await keepLead('14');
+    const k4Given = (
+      await payload.find({
+        collection: 'lead-allocations',
+        where: { lead: { equals: k4.id } } as never,
+        depth: 0,
+        overrideAccess: true,
+      })
+    ).docs as J[];
+    check(
+      'with "give them leads we would keep" on, a kept lead goes only to the partner below the minimum',
+      k4.marketStatus === 'offered' &&
+        k4Given.length === 1 &&
+        String(k4Given[0]?.partner) === String(pB.id) &&
+        /below today/.test(String(k4.marketReason)),
+      `${k4.marketStatus}: ${k4.marketReason} -> ${k4Given.length}`,
+    );
+    await dbx.execute(
+      q`UPDATE partner_subscriptions SET daily_lead_min = 2 WHERE id IN ${[Number(orders[0]!.id), Number(orders[1]!.id)]}`,
+    );
+  }
   await payload.updateGlobal({
     slug: 'partner-marketplace',
-    data: { keepRules: [] } as never,
+    data: { keepRules: [], fillDailyMinimums: false } as never,
     overrideAccess: true,
   });
 
@@ -927,6 +1090,18 @@ try {
       typeof home?.unreadNotifications === 'number',
   );
   const meta = (await call('GET', '/meta')).body.data;
+  check(
+    'meta: partners are offered only cities live on our website; every city for lead requests',
+    meta?.cities?.length > 0 &&
+      meta?.allCities?.length >= meta?.cities?.length &&
+      !meta?.cities?.some((c: J) => c.id === draftCity?.id) &&
+      meta?.allCities?.some((c: J) => c.name === 'Noida'),
+    `${meta?.cities?.length} live of ${meta?.allCities?.length}`,
+  );
+  check(
+    'meta: the partner agreement text from the CMS',
+    /Test partner agreement/.test(meta?.agreement?.text ?? ''),
+  );
   check(
     'meta: dropdown lists and cities for the app',
     meta?.moveKinds?.length > 3 &&
@@ -976,10 +1151,17 @@ try {
     'support: contacts and categories',
     (await call('GET', '/support', tA)).body.data?.ticketCategories?.length > 3,
   );
+  // The 5-minute sweep may hand this partner a lead (and a new notification) meanwhile, so
+  // check that everything from before "mark all read" is read.
+  const markedAt = Date.now();
   const rd = await call('POST', '/notifications/read', tA, { all: true });
+  const stillUnread = ((await call('GET', '/notifications?unread=true&limit=50', tA)).body.data ??
+    []) as J[];
   check(
     'notifications can be marked read',
-    rd.status === 200 && (await call('GET', '/notifications?unread=true', tA)).body.unread === 0,
+    rd.status === 200 &&
+      stillUnread.every((n) => new Date(n.createdAt).getTime() > markedAt - 1000),
+    JSON.stringify(stillUnread.map((n) => [n.type, n.createdAt])),
   );
 
   /* 10. Profile photo */
@@ -1243,6 +1425,37 @@ try {
     })
   ).body.data;
   await upload(`/orders/${oD?.id}/payment`, tD, { utr: 'UTR998877665', method: 'upi' });
+  // A payment cannot be approved before the partner is verified (their days would run
+  // without leads).
+  await payload.update({
+    collection: 'partners',
+    id: pD.id,
+    data: { status: 'under-review' } as never,
+    overrideAccess: true,
+  });
+  const tooEarly = await payload
+    .update({
+      collection: 'partner-subscriptions',
+      id: oD.id,
+      data: { status: 'active' } as never,
+      overrideAccess: true,
+      user: admin as never,
+    })
+    .then(() => '')
+    .catch((e: Error) => e.message);
+  check(
+    'a payment cannot be approved before the partner is verified',
+    /not verified yet/.test(tooEarly),
+    tooEarly,
+  );
+  await payload.update({
+    collection: 'partners',
+    id: pD.id,
+    data: { status: 'verified' } as never,
+    overrideAccess: true,
+    user: admin as never,
+  });
+  await call('PATCH', '/me', tD, { paused: true }); // allowed: no package running yet
   const beforeA = (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data?.leads?.total;
   await payload.update({
     collection: 'partner-subscriptions',
@@ -1251,7 +1464,22 @@ try {
     overrideAccess: true,
     user: admin as never,
   });
-  await wait(2000);
+  let meD: J = {};
+  for (let i = 0; i < 20; i += 1) {
+    await wait(500);
+    meD = (await call('GET', '/me', tD)).body.data;
+    if (meD?.paused === false) break;
+  }
+  await wait(1500); // the referral reward runs in the same background step
+  check(
+    'approving a package with a daily minimum switches paused leads back on, and says so',
+    meD?.paused === false &&
+      meD?.dailyLeadMin === 2 &&
+      (await call('GET', '/notifications', tD)).body.data?.some(
+        (n: J) => n.title === 'New leads are switched on',
+      ),
+    JSON.stringify({ paused: meD?.paused, min: meD?.dailyLeadMin }),
+  );
   const afterA = (await call('GET', `/orders/${orders[0]!.id}`, tA)).body.data?.leads?.total;
   check(
     "the referrer gets 3 free leads when the new mover's first package is approved",
@@ -1288,6 +1516,14 @@ try {
   );
 
   /* 13b. Ask for more leads */
+  const longNote = await call('POST', '/lead-requests', tB, {
+    cities: [noida.id],
+    note: 'x'.repeat(1001),
+  });
+  check(
+    'a lead request note is limited to 1000 characters',
+    longNote.status === 422 && Boolean(longNote.body.error?.fields?.note),
+  );
   const noCity = await call('POST', '/lead-requests', tB, { cities: [], leadsPerWeek: 10 });
   check(
     'a lead request needs at least one city',
@@ -1384,8 +1620,44 @@ try {
       deskHtml.includes('Payments to check') &&
       deskHtml.includes('Where partners want leads') &&
       deskHtml.includes('What our sharing settings do') &&
+      deskHtml.includes('lead minimums') &&
       deskHtml.includes('href="/admin/partner-desk"'),
     `status ${deskPage.status}`,
+  );
+
+  {
+    const { shortCities } = await import('../partner/desk.js');
+    const row = (city: string, perDay: number, given7: number) => ({
+      cityId: 1,
+      city,
+      partners: 1,
+      owed: 10,
+      perDay,
+      asking: 0,
+      askedPerWeek: 0,
+      leads7: given7,
+      kept7: 0,
+      given7,
+      missed7: 0,
+    });
+    const short = shortCities([row('Noida', 2, 7), row('Delhi', 1, 14), row('Meerut', 3, 0)]);
+    check(
+      'cities short of leads: partners need more a day than they get (biggest gap first)',
+      short.map((c) => c.city).join() === 'Meerut,Noida' && short[1]?.givenADay === 1,
+      JSON.stringify(short.map((c) => [c.city, c.perDay, c.givenADay])),
+    );
+  }
+  const mins = await (await import('../partner/desk.js')).minimumsToday(payload);
+  check(
+    "today's minimums list every running package that has one",
+    mins.length >= 2 && mins.every((m) => m.minimum >= 1),
+    JSON.stringify(mins.map((m) => [m.partner, m.today, m.minimum])),
+  );
+  const withdrawn = await call('POST', `/lead-requests/${askRes.body.data.id}/cancel`, tB);
+  check(
+    'a partner can withdraw their request; a closed one cannot be withdrawn again',
+    withdrawn.body.data?.status === 'cancelled' &&
+      (await call('POST', `/lead-requests/${askRes.body.data.id}/cancel`, tB)).status === 409,
   );
 
   /* 13d. A package whose leads are all delivered tells the partner */
@@ -1405,6 +1677,38 @@ try {
         (await call('GET', '/notifications', tD)).body.data?.some(
           (n: J) => n.title === 'All leads delivered',
         ),
+    );
+  }
+
+  /* 13e. No payment details yet: buying is refused with a clear message */
+  {
+    const { setupChecklist } = await import('../partner/desk.js');
+    const before = await setupChecklist(payload);
+    check(
+      'the desk checklist shows what is set up (payment details done)',
+      before.find((x) => x.key === 'payments')?.done === true && before.length === 5,
+    );
+    await payload.updateGlobal({
+      slug: 'partner-marketplace',
+      data: { upiId: '', qrImage: null, bankDetails: '' } as never,
+      overrideAccess: true,
+    });
+    await wait(16000);
+    const noPay = await call('POST', '/orders', tA, {
+      packageId: pkg.id,
+      moveKinds: ['local-household'],
+    });
+    const metaNoPay = (await call('GET', '/meta')).body.data;
+    check(
+      'without payment details: 409 payments-not-ready, and the app is told (features.payments)',
+      noPay.status === 409 &&
+        noPay.body.error?.code === 'payments-not-ready' &&
+        metaNoPay?.features?.payments === false,
+      `${noPay.status} ${JSON.stringify(noPay.body.error ?? '')}`,
+    );
+    check(
+      'and the desk checklist flags it as required',
+      (await setupChecklist(payload)).some((x) => x.key === 'payments' && !x.done && x.required),
     );
   }
 

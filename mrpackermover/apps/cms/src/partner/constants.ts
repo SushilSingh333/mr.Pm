@@ -216,6 +216,7 @@ export const LEAD_REQUEST_STATUS = [
   { value: 'new', label: 'New' },
   { value: 'in-touch', label: 'We are in touch' },
   { value: 'done', label: 'Done' },
+  { value: 'cancelled', label: 'Withdrawn by the partner' },
 ] as const;
 
 export const NOTIFICATION_TYPES = [

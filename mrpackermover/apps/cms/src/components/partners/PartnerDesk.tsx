@@ -3,7 +3,16 @@ import Link from 'next/link';
 import { DefaultTemplate } from '@payloadcms/next/templates';
 import { Gutter } from '@payloadcms/ui';
 import { MIcon } from '../icons/MIcon.js';
-import { deskTodos, demandByCity, type DemandRow } from '../../partner/desk.js';
+import {
+  deskTodos,
+  demandByCity,
+  minimumsToday,
+  setupChecklist,
+  shortCities,
+  givenADay,
+  type DemandRow,
+  type MinimumRow,
+} from '../../partner/desk.js';
 import { simulate, type Simulation } from '../../partner/engine.js';
 import { marketSettings } from '../../partner/settings.js';
 
@@ -51,11 +60,13 @@ export async function PartnerDesk({
     return template(<p className="pd-empty">The Partner desk is for admins and lead handlers.</p>);
   }
 
-  const [todos, demand, sim, settings] = await Promise.all([
+  const [todos, demand, sim, settings, minimums, setup] = await Promise.all([
     deskTodos(payload),
     demandByCity(payload),
     simulate(payload, 7).catch(() => null),
     marketSettings(payload, true).catch(() => null),
+    minimumsToday(payload),
+    setupChecklist(payload),
   ]);
   const waiting = todos.reduce((n, t) => n + t.count, 0);
 
@@ -65,6 +76,43 @@ export async function PartnerDesk({
         <h1>Partner desk</h1>
         <p>What partners are waiting on, and where they want leads.</p>
       </header>
+
+      {setup.some((x) => !x.done) && (
+        <section className="pd-card pd-setup" aria-labelledby="pd-setup">
+          <h2 id="pd-setup">
+            Set up the partner app
+            <span className="pd-total">
+              {setup.filter((x) => x.done).length} of {setup.length}
+            </span>
+          </h2>
+          <p className="pd-sub">
+            {setup.some((x) => x.required && !x.done)
+              ? 'Partners cannot buy a package until the required items are done.'
+              : 'Partners can buy. These make the app complete.'}
+          </p>
+          <ul className="pd-todos">
+            {setup.map((x) => (
+              <li key={x.key}>
+                <Link
+                  href={x.href}
+                  prefetch={false}
+                  className={`pd-todo${x.done ? ' is-done' : ' is-due'}`}
+                >
+                  <MIcon name={x.done ? 'check' : 'tune'} size={22} className="pd-todo-ico" />
+                  <span className="pd-todo-text">
+                    <span className="pd-todo-label">
+                      {x.label}
+                      {!x.done && x.required && <span className="pd-chip is-warn">Required</span>}
+                    </span>
+                    <span className="pd-todo-hint">{x.hint}</span>
+                  </span>
+                  <span className="pd-todo-n">{x.done ? 'Done' : 'Set up'}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="pd-card" aria-labelledby="pd-todo">
         <h2 id="pd-todo">
@@ -87,6 +135,21 @@ export async function PartnerDesk({
           ))}
         </ul>
       </section>
+
+      {minimums.length > 0 && (
+        <section className="pd-card" aria-labelledby="pd-min">
+          <h2 id="pd-min">Today’s lead minimums</h2>
+          <p className="pd-sub">
+            Packages that promise a number of leads a day, and today so far. Behind? Give a lead by
+            hand in{' '}
+            <Link href="/admin/collections/lead-allocations/create" prefetch={false}>
+              Leads given to partners
+            </Link>
+            , or let them have leads we keep (Partner marketplace → Selling).
+          </p>
+          <MinimumsTable rows={minimums} />
+        </section>
+      )}
 
       <section className="pd-card" aria-labelledby="pd-demand">
         <h2 id="pd-demand">Where partners want leads</h2>
@@ -114,6 +177,59 @@ export async function PartnerDesk({
         </Link>
       </section>
     </div>,
+  );
+}
+
+function MinimumsTable({ rows }: { rows: MinimumRow[] }): React.JSX.Element {
+  return (
+    <div className="pd-table-wrap">
+      <table className="pd-table">
+        <thead>
+          <tr>
+            <th scope="col">Partner</th>
+            <th scope="col">Package</th>
+            <th scope="col" title="Leads given today from this package">
+              Today
+            </th>
+            <th scope="col" title="The package's minimum a day (or the leads left, if fewer)">
+              Minimum
+            </th>
+            <th scope="col" title="Leads left in the package">
+              Left
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.subscriptionId}>
+              <th scope="row">
+                <Link href={`/admin/collections/partners/${r.partnerId}`} prefetch={false}>
+                  {r.partner}
+                </Link>
+                {r.paused ? (
+                  <span className="pd-chip">Paused by staff</span>
+                ) : r.behind ? (
+                  <span className="pd-chip is-warn">Behind</span>
+                ) : (
+                  <span className="pd-chip is-ok">On track</span>
+                )}
+              </th>
+              <td>
+                <Link
+                  href={`/admin/collections/partner-subscriptions/${r.subscriptionId}`}
+                  prefetch={false}
+                >
+                  {r.packageName}
+                </Link>
+              </td>
+              <td className={r.behind ? 'is-miss' : ''}>{r.today}</td>
+              <td>{r.minimum}</td>
+              <td>{r.left}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -156,8 +272,8 @@ function DemandTable({ rows }: { rows: DemandRow[] }): React.JSX.Element {
         </thead>
         <tbody>
           {rows.map((r) => {
-            const givenADay = Math.round((r.given7 / 7) * 10) / 10;
-            const short = r.perDay > 0 && givenADay < r.perDay;
+            const perDayGiven = givenADay(r);
+            const short = shortCities([r]).length > 0;
             const unserved = r.asking > 0 && r.partners === 0;
             return (
               <tr key={r.cityId}>
@@ -169,7 +285,7 @@ function DemandTable({ rows }: { rows: DemandRow[] }): React.JSX.Element {
                 <td>{r.partners || '–'}</td>
                 <td>{r.owed || '–'}</td>
                 <td>{r.perDay || '–'}</td>
-                <td>{givenADay || '–'}</td>
+                <td>{perDayGiven || '–'}</td>
                 <td>{r.kept7 || '–'}</td>
                 <td className={r.missed7 ? 'is-miss' : ''}>{r.missed7 || '–'}</td>
                 <td>
@@ -289,6 +405,11 @@ const CSS = `
 .pd-table td.is-miss { color: var(--mpm-danger-ink); font-weight: 500; }
 .pd-chip { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: var(--mpm-pill);
   font-size: 11px; font-weight: 500; background: var(--mpm-tint); color: var(--mpm-ink-2); vertical-align: 1px; }
+.pd-todo.is-done { color: var(--mpm-ink-3); }
+.pd-todo.is-done .pd-todo-ico { color: var(--mpm-ok); }
+.pd-table a { color: inherit; text-decoration: none; }
+.pd-table a:hover { text-decoration: underline; }
+.pd-chip.is-ok { background: color-mix(in srgb, var(--mpm-ok) 14%, transparent); color: var(--mpm-ok-ink); }
 .pd-chip.is-warn { background: color-mix(in srgb, var(--mpm-warn) 16%, transparent); color: var(--mpm-warn-ink); }
 
 .pd-off { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px;

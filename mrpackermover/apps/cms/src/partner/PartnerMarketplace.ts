@@ -158,6 +158,17 @@ export const PartnerMarketplace: GlobalConfig = {
               label: 'When our team marks a kept lead Lost, give it to partners',
             },
             {
+              name: 'fillDailyMinimums',
+              type: 'checkbox',
+              defaultValue: false,
+              label:
+                'If a partner is below their package’s daily minimum, give them leads we would keep',
+              admin: {
+                description:
+                  'Off: partners below their minimum only get first pick of the leads that go to partners. On: a new lead we would keep goes to them instead, until they reach today’s minimum.',
+              },
+            },
+            {
               type: 'collapsible',
               label: 'More settings',
               admin: { initCollapsed: true },
@@ -251,11 +262,21 @@ export const PartnerMarketplace: GlobalConfig = {
               },
             },
             {
+              name: 'agreementText',
+              type: 'textarea',
+              label: 'Partner agreement',
+              admin: {
+                rows: 12,
+                description:
+                  'The agreement partners accept when they sign up. The app shows this text when they tap "partner agreement". Plain text; a blank line starts a new paragraph.',
+              },
+            },
+            {
               name: 'agreementUrl',
               type: 'text',
               admin: {
                 description:
-                  'Link to the partner agreement page the app shows at sign-up. Leave empty until that page exists.',
+                  'Optional: a web page with the same agreement. Leave empty until that page exists.',
               },
             },
           ],

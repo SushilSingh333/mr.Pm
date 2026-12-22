@@ -152,7 +152,7 @@ export async function demandByCity(payload: Payload): Promise<DemandRow[]> {
              SUM(COALESCE(q.leads_per_week, 0)) AS per_week
         FROM partner_lead_requests q
         JOIN partner_lead_requests_rels r ON r.parent_id = q.id AND r.path = 'cities'
-       WHERE q.created_at >= now() - interval '30 days'
+       WHERE q.created_at >= now() - interval '30 days' AND q.status <> 'cancelled'
        GROUP BY r.locations_id`),
     run(sql`
       SELECT l.pickup_city_id AS city, COUNT(*) AS leads,
@@ -196,4 +196,148 @@ export async function demandByCity(payload: Payload): Promise<DemandRow[]> {
         y.leads7 - x.leads7 ||
         x.city.localeCompare(y.city),
     );
+}
+
+export interface MinimumRow {
+  subscriptionId: number;
+  orderNumber: string;
+  packageName: string;
+  partnerId: number;
+  partner: string;
+  /** Leads given today (IST) from this package. */
+  today: number;
+  /** Today's minimum: the package's "Minimum leads a day", or the leads left if fewer. */
+  minimum: number;
+  left: number;
+  paused: boolean;
+  behind: boolean;
+}
+
+/** Running packages with a daily minimum and how today is going, the furthest behind first. */
+export async function minimumsToday(payload: Payload): Promise<MinimumRow[]> {
+  const ist = new Date(Date.now() + 5.5 * 3600000);
+  ist.setUTCHours(0, 0, 0, 0);
+  const dayStart = new Date(ist.getTime() - 5.5 * 3600000).toISOString();
+  const rows = await db(payload)
+    .execute(
+      sql`
+      SELECT s.id, s.order_number, s.package_name, s.partner_id, p.business_name, p.paused,
+             COALESCE(s.daily_lead_min, 0) AS min,
+             GREATEST(0, COALESCE(s.leads_total, 0) + COALESCE(s.leads_credited, 0)
+                         + COALESCE(s.extra_leads, 0) - COALESCE(s.leads_delivered, 0)) AS left_n,
+             (SELECT COUNT(*) FROM lead_allocations a
+               WHERE a.subscription_id = s.id AND a.status = 'active' AND a.source <> 'free'
+                 AND a.delivered_at >= ${dayStart}) AS today
+        FROM partner_subscriptions s
+        JOIN partners p ON p.id = s.partner_id
+       WHERE s.status = 'active' AND s.ends_at > now() AND COALESCE(s.daily_lead_min, 0) > 0`,
+    )
+    .then((r) => r.rows ?? [])
+    .catch(() => [] as Row[]);
+  return rows
+    .map((r) => {
+      const left = Number(r.left_n ?? 0);
+      const minimum = Math.min(Number(r.min ?? 0), left);
+      const today = Number(r.today ?? 0);
+      return {
+        subscriptionId: Number(r.id),
+        orderNumber: String(r.order_number ?? r.id),
+        packageName: String(r.package_name ?? ''),
+        partnerId: Number(r.partner_id),
+        partner: String(r.business_name ?? ''),
+        today,
+        minimum,
+        left,
+        paused: Boolean(r.paused),
+        behind: !r.paused && minimum > 0 && today < minimum,
+      };
+    })
+    .filter((r) => r.minimum > 0)
+    .sort(
+      (a, b) => b.minimum - b.today - (a.minimum - a.today) || a.partner.localeCompare(b.partner),
+    );
+}
+
+export interface SetupItem {
+  key: string;
+  label: string;
+  hint: string;
+  href: string;
+  done: boolean;
+  /** Needed before partners can buy (the rest are recommended). */
+  required: boolean;
+}
+
+/** What still has to be set up before partners can use the app properly. */
+export async function setupChecklist(payload: Payload): Promise<SetupItem[]> {
+  const g = (await payload
+    .findGlobal({ slug: 'partner-marketplace', depth: 0, overrideAccess: true })
+    .catch(() => ({}))) as Row;
+  const packages = await payload
+    .count({
+      collection: 'lead-packages',
+      where: { active: { equals: true } } as never,
+      overrideAccess: true,
+    })
+    .then((r) => r.totalDocs)
+    .catch(() => 0);
+  const has = (v: unknown) => Boolean(String(v ?? '').trim());
+  const settings = '/admin/globals/partner-marketplace';
+  return [
+    {
+      key: 'payments',
+      label: 'Payment details',
+      hint: 'A UPI ID or QR code (or bank details), so partners can pay. Partner marketplace → Payment details.',
+      href: settings,
+      done: has(g.upiId) || Boolean(g.qrImage) || has(g.bankDetails),
+      required: true,
+    },
+    {
+      key: 'packages',
+      label: 'At least one active package',
+      hint: 'Partners → Lead packages.',
+      href: '/admin/collections/lead-packages',
+      done: packages > 0,
+      required: true,
+    },
+    {
+      key: 'agreement',
+      label: 'Partner agreement',
+      hint: 'The text partners accept at sign-up. Partner marketplace → Support.',
+      href: settings,
+      done: has(g.agreementText),
+      required: true,
+    },
+    {
+      key: 'support',
+      label: 'Support phone or WhatsApp',
+      hint: 'Shown on the app’s Help screen. Partner marketplace → Support.',
+      href: settings,
+      done: has(g.supportPhone) || has(g.supportWhatsapp),
+      required: false,
+    },
+    {
+      key: 'selling',
+      label: 'Leads go to partners automatically',
+      hint: 'Switch on when partners have packages. Partner marketplace → Selling.',
+      href: settings,
+      done: Boolean(g.enabled),
+      required: false,
+    },
+  ];
+}
+
+/** Leads a day given in the last 7 days, to one decimal. */
+export const givenADay = (r: DemandRow): number => Math.round((r.given7 / 7) * 10) / 10;
+
+/**
+ * Cities where partners get fewer leads a day than their packages need to be used up on
+ * time: we have to bring in more enquiries there (or keep fewer for ourselves). Same rule as
+ * the "Short" tag on the Partner desk, so the alert and the page always agree.
+ */
+export function shortCities(rows: DemandRow[]): (DemandRow & { givenADay: number })[] {
+  return rows
+    .map((r) => ({ ...r, givenADay: givenADay(r) }))
+    .filter((r) => r.perDay > 0 && r.givenADay < r.perDay)
+    .sort((a, b) => b.perDay - b.givenADay - (a.perDay - a.givenADay));
 }

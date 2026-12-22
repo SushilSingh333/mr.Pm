@@ -327,7 +327,11 @@ export const Partners: CollectionConfig = {
       name: 'paused',
       type: 'checkbox',
       defaultValue: false,
-      admin: { position: 'sidebar', description: 'The partner paused new leads (holiday, busy).' },
+      admin: {
+        position: 'sidebar',
+        description:
+          'New leads paused (holiday, busy). Partners cannot pause while a package with a daily minimum runs; staff can, here.',
+      },
     },
     {
       name: 'dailyLeadCap',
@@ -335,7 +339,8 @@ export const Partners: CollectionConfig = {
       min: 0,
       admin: {
         position: 'sidebar',
-        description: 'Most leads per day the partner wants. Empty = no limit.',
+        description:
+          'Most leads a day the partner wants. Empty = no limit. Never below their packages’ daily minimum.',
       },
     },
     {

@@ -449,9 +449,8 @@ const createLeadRequest: Endpoint = {
           fields.leadsPerWeek = 'A number from 1 to 1000.';
         }
       }
-      const note = String(b.note ?? '')
-        .trim()
-        .slice(0, 1000);
+      const note = String(b.note ?? '').trim();
+      if (note.length > 1000) fields.note = 'Up to 1000 characters.';
       if (Object.keys(fields).length) {
         return fail('validation', 'Please check the highlighted fields.', fields);
       }
@@ -510,9 +509,43 @@ const createLeadRequest: Endpoint = {
   ),
 };
 
+/** The partner withdraws a request they no longer need (new or in touch only). */
+const cancelLeadRequest: Endpoint = {
+  path: `${BASE}/lead-requests/:id/cancel`,
+  method: 'post',
+  handler: withPartner(
+    async (req, partner) => {
+      const r = (await req.payload
+        .findByID({
+          collection: 'partner-lead-requests',
+          id: param(req, 'id'),
+          depth: 0,
+          overrideAccess: true,
+        })
+        .catch(() => null)) as unknown as Row | null;
+      if (!r || idOf(r.partner) !== String(partner.id)) {
+        return fail('not-found', 'Request not found.');
+      }
+      if (!['new', 'in-touch'].includes(String(r.status))) {
+        return fail('conflict', 'This request is already closed.');
+      }
+      const updated = (await req.payload.update({
+        collection: 'partner-lead-requests',
+        id: Number(r.id),
+        data: { status: 'cancelled' } as never,
+        depth: 0,
+        overrideAccess: true,
+      })) as unknown as Row;
+      return ok(await leadRequestOut(req, updated));
+    },
+    { needs: 'any' },
+  ),
+};
+
 export const careEndpoints: Endpoint[] = [
   listLeadRequests,
   createLeadRequest,
+  cancelLeadRequest,
   listComplaints,
   getComplaint,
   replyComplaint,

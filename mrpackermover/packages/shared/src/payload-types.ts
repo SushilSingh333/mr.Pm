@@ -1819,11 +1819,11 @@ export interface Partner {
    */
   relationshipManagerPhone?: string | null;
   /**
-   * The partner paused new leads (holiday, busy).
+   * New leads paused (holiday, busy). Partners cannot pause while a package with a daily minimum runs; staff can, here.
    */
   paused?: boolean | null;
   /**
-   * Most leads per day the partner wants. Empty = no limit.
+   * Most leads a day the partner wants. Empty = no limit. Never below their packages’ daily minimum.
    */
   dailyLeadCap?: number | null;
   /**
@@ -1927,6 +1927,10 @@ export interface PartnerSubscription {
   leadCount: number;
   validityDays: number;
   maxPerDay?: number | null;
+  /**
+   * We give at least this many a day while it runs (when enough leads come in). The partner cannot pause or lower their daily limit below it. Empty = no minimum.
+   */
+  dailyLeadMin?: number | null;
   badLeadAllowancePct?: number | null;
   /**
    * ₹ before GST
@@ -2030,31 +2034,32 @@ export interface LeadPackage {
       )[]
     | null;
   /**
-   * Leads included
+   * Leads in the package.
    */
   leadCount: number;
   /**
-   * Days to use them
+   * Unused leads lapse after this.
    */
   validityDays: number;
   /**
-   * ₹ (see "Price includes GST" below)
+   * Whole rupees. GST: see below.
    */
   price: number;
-  /**
-   * GST %
-   */
   gstRate: number;
   /**
    * Ticked: the partner pays exactly the price (GST is inside it). Not ticked: GST is added on top.
    */
   priceIncludesGst?: boolean | null;
   /**
-   * Optional: most leads per day from this package
+   * Optional: most leads a day from this package.
    */
   maxPerDay?: number | null;
   /**
-   * Most bad-lead credits, as % of the leads
+   * At least this many a day while it runs. The partner cannot pause or set a lower daily limit. Empty = none.
+   */
+  dailyLeadMin?: number | null;
+  /**
+   * Most bad-lead credits, as % of the leads.
    */
   badLeadAllowancePct?: number | null;
   /**
@@ -2432,7 +2437,7 @@ export interface PartnerLeadRequest {
    * Shown in their app (they get a notification when you save).
    */
   reply?: string | null;
-  status: 'new' | 'in-touch' | 'done';
+  status: 'new' | 'in-touch' | 'done' | 'cancelled';
   /**
    * For our team only.
    */
@@ -3721,6 +3726,7 @@ export interface LeadPackagesSelect<T extends boolean = true> {
   gstRate?: T;
   priceIncludesGst?: T;
   maxPerDay?: T;
+  dailyLeadMin?: T;
   badLeadAllowancePct?: T;
   highlights?:
     | T
@@ -3748,6 +3754,7 @@ export interface PartnerSubscriptionsSelect<T extends boolean = true> {
   leadCount?: T;
   validityDays?: T;
   maxPerDay?: T;
+  dailyLeadMin?: T;
   badLeadAllowancePct?: T;
   price?: T;
   gstRate?: T;
@@ -4529,6 +4536,10 @@ export interface PartnerMarketplace {
   otherLeads?: ('partners' | 'keep') | null;
   sellLostKept?: boolean | null;
   /**
+   * Off: partners below their minimum only get first pick of the leads that go to partners. On: a new lead we would keep goes to them instead, until they reach today’s minimum.
+   */
+  fillDailyMinimums?: boolean | null;
+  /**
    * Partners per lead (1 or 2).
    */
   maxPartnersPerLead?: number | null;
@@ -4565,7 +4576,11 @@ export interface PartnerMarketplace {
    */
   minAppVersion?: string | null;
   /**
-   * Link to the partner agreement page the app shows at sign-up. Leave empty until that page exists.
+   * The agreement partners accept when they sign up. The app shows this text when they tap "partner agreement". Plain text; a blank line starts a new paragraph.
+   */
+  agreementText?: string | null;
+  /**
+   * Optional: a web page with the same agreement. Leave empty until that page exists.
    */
   agreementUrl?: string | null;
   referralsEnabled?: boolean | null;
@@ -4920,6 +4935,7 @@ export interface PartnerMarketplaceSelect<T extends boolean = true> {
       };
   otherLeads?: T;
   sellLostKept?: T;
+  fillDailyMinimums?: T;
   maxPartnersPerLead?: T;
   staleAfterHours?: T;
   badLeadReportHours?: T;
@@ -4935,6 +4951,7 @@ export interface PartnerMarketplaceSelect<T extends boolean = true> {
   supportEmail?: T;
   supportHours?: T;
   minAppVersion?: T;
+  agreementText?: T;
   agreementUrl?: T;
   referralsEnabled?: T;
   referralRewardLeads?: T;

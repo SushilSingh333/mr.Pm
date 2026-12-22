@@ -34,6 +34,8 @@ export type ErrorCode =
   | 'locked'
   | 'package-not-available'
   | 'service-area-required'
+  | 'daily-minimum'
+  | 'payments-not-ready'
   | 'report-window-closed'
   | 'already-reported'
   | 'server';
@@ -50,6 +52,8 @@ const STATUS: Record<ErrorCode, number> = {
   locked: 423,
   'package-not-available': 409,
   'service-area-required': 409,
+  'daily-minimum': 409,
+  'payments-not-ready': 409,
   'report-window-closed': 409,
   'already-reported': 409,
   server: 500,

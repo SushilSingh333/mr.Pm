@@ -94,36 +94,40 @@ export const LeadPackages: CollectionConfig = {
       fields: [
         {
           name: 'leadCount',
+          label: 'Leads',
           type: 'number',
           required: true,
           min: 1,
           max: 10000,
-          admin: { width: '25%', description: 'Leads included' },
+          admin: { width: '25%', description: 'Leads in the package.' },
         },
         {
           name: 'validityDays',
+          label: 'Valid for (days)',
           type: 'number',
           required: true,
           min: 1,
           max: 730,
           defaultValue: 60,
-          admin: { width: '25%', description: 'Days to use them' },
+          admin: { width: '25%', description: 'Unused leads lapse after this.' },
         },
         {
           name: 'price',
+          label: 'Price (₹)',
           type: 'number',
           required: true,
           min: 0,
-          admin: { width: '25%', description: '₹ (see "Price includes GST" below)' },
+          admin: { width: '25%', description: 'Whole rupees. GST: see below.' },
         },
         {
           name: 'gstRate',
+          label: 'GST %',
           type: 'number',
           required: true,
           min: 0,
           max: 28,
           defaultValue: 18,
-          admin: { width: '25%', description: 'GST %' },
+          admin: { width: '25%' },
         },
       ],
     },
@@ -142,17 +146,35 @@ export const LeadPackages: CollectionConfig = {
       fields: [
         {
           name: 'maxPerDay',
+          label: 'Max leads a day',
           type: 'number',
           min: 1,
-          admin: { width: '50%', description: 'Optional: most leads per day from this package' },
+          admin: { width: '33%', description: 'Optional: most leads a day from this package.' },
+        },
+        {
+          name: 'dailyLeadMin',
+          type: 'number',
+          min: 1,
+          label: 'Minimum leads a day',
+          validate: (value: unknown, { siblingData }: { siblingData: Record<string, unknown> }) => {
+            const min = Number(value) || 0;
+            const max = Number(siblingData?.maxPerDay) || 0;
+            return !min || !max || min <= max || 'Cannot be more than "Max leads a day".';
+          },
+          admin: {
+            width: '33%',
+            description:
+              'At least this many a day while it runs. The partner cannot pause or set a lower daily limit. Empty = none.',
+          },
         },
         {
           name: 'badLeadAllowancePct',
+          label: 'Bad leads we credit (%)',
           type: 'number',
           min: 0,
           max: 100,
           defaultValue: 15,
-          admin: { width: '50%', description: 'Most bad-lead credits, as % of the leads' },
+          admin: { width: '33%', description: 'Most bad-lead credits, as % of the leads.' },
         },
       ],
     },

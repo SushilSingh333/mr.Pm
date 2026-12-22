@@ -22,6 +22,7 @@ import {
   type FileKind,
 } from '../constants.js';
 import { PARTNER_FILES_DIR } from '../collections/PartnerFiles.js';
+import { dailyMinimums } from '../engine.js';
 import { recordReferral, referrerFor } from '../referrals.js';
 import {
   BASE,
@@ -80,6 +81,7 @@ async function documentState(req: PayloadRequest, partnerId: number) {
 
 /** The profile the app shows, with what is still missing. */
 export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
+  const minimum = (await dailyMinimums(req.payload, [p.id])).get(Number(p.id)) ?? 0;
   const { kyc } = await documentState(req, p.id);
   const checks: [string, boolean][] = [
     ['Business name', Boolean(p.businessName)],
@@ -132,6 +134,10 @@ export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
     statusMessage: (p.rejectionReason as string) ?? null,
     paused: Boolean(p.paused),
     dailyLeadCap: (p.dailyLeadCap as number) ?? null,
+    // What their running packages promise a day; while above 0 they cannot pause or set
+    // their daily limit below it.
+    dailyLeadMin: minimum,
+    canPause: minimum === 0,
     relationshipManager: rm,
     profileCompletion: {
       percent: Math.round((done / checks.length) * 100),
@@ -385,6 +391,17 @@ const updateMe: Endpoint = {
       else data[k] = Math.round(Number(b[k]));
     }
     if ('paused' in b) data.paused = b.paused === true;
+    // Packages with a daily minimum run every day: no pausing, no limit below it.
+    const minimum = (await dailyMinimums(req.payload, [partner.id])).get(Number(partner.id)) ?? 0;
+    if (minimum > 0 && data.paused === true && !partner.paused) {
+      return fail(
+        'daily-minimum',
+        `Your package gives you at least ${minimum} lead${minimum === 1 ? '' : 's'} a day, so new leads cannot be paused while it runs. Please call your relationship manager if you need a break.`,
+      );
+    }
+    if (minimum > 0 && typeof data.dailyLeadCap === 'number' && data.dailyLeadCap < minimum) {
+      fields.dailyLeadCap = `At least ${minimum} a day while your package runs.`;
+    }
     if ('city' in b) data.city = idOf(b.city) ? Number(idOf(b.city)) : null;
     if ('serviceCities' in b) {
       if (!Array.isArray(b.serviceCities)) fields.serviceCities = 'A list of city ids.';

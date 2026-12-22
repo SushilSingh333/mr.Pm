@@ -36,6 +36,8 @@ export interface MarketSettings {
   otherLeads: 'partners' | 'keep';
   /** Give kept leads to partners once our team marks them Lost. */
   sellLostKept: boolean;
+  /** Give a lead we would keep to partners still below today's package minimum. */
+  fillDailyMinimums: boolean;
   neverSellAccountCustomers: boolean;
   payeeName?: string | null;
   upiId?: string | null;
@@ -49,6 +51,7 @@ export interface MarketSettings {
   supportHours?: string | null;
   minAppVersion?: string | null;
   agreementUrl?: string | null;
+  agreementText?: string | null;
   referralsEnabled: boolean;
   referralRewardLeads: number;
   referralWelcomeLeads: number;
@@ -68,6 +71,10 @@ let cached: { at: number; value: MarketSettings } | null = null;
 export const clearSettingsCache = (): void => {
   cached = null;
 };
+
+/** Partners can pay: a UPI ID, a QR code or bank details are set (Payment details tab). */
+export const paymentsReady = (s: MarketSettings): boolean =>
+  Boolean(String(s.upiId ?? '').trim() || s.qrImage || String(s.bankDetails ?? '').trim());
 
 export async function marketSettings(payload: Payload, fresh = false): Promise<MarketSettings> {
   if (!fresh && cached && Date.now() - cached.at < 15000) return cached.value;
@@ -91,6 +98,7 @@ export async function marketSettings(payload: Payload, fresh = false): Promise<M
     ),
     otherLeads: g.otherLeads === 'keep' ? 'keep' : 'partners',
     sellLostKept: g.sellLostKept !== false,
+    fillDailyMinimums: Boolean(g.fillDailyMinimums),
     neverSellAccountCustomers: g.neverSellAccountCustomers !== false,
     unpaidOrderDays: Number(g.unpaidOrderDays ?? 3),
     referralsEnabled: Boolean(g.referralsEnabled),

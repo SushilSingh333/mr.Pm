@@ -1,3 +1,4 @@
+import { sql } from '@payloadcms/db-postgres';
 import type { Access, CollectionConfig } from 'payload';
 import { isRole } from '../../access/index.js';
 import { MOVE_KINDS, ORDER_STATUS, PACKAGE_TIERS, options } from '../constants.js';
@@ -41,7 +42,7 @@ export const PartnerSubscriptions: CollectionConfig = {
       'createdAt',
     ],
     description:
-      'Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active.',
+      'Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active (the partner must be Verified first).',
     hidden: ({ user }) => !['admin', 'handler'].includes(String((user as { role?: string })?.role)),
   },
   access: {
@@ -52,7 +53,7 @@ export const PartnerSubscriptions: CollectionConfig = {
   },
   hooks: {
     beforeChange: [
-      ({ data, originalDoc, operation, req }) => {
+      async ({ data, originalDoc, operation, req }) => {
         if (!data) return data;
         if (operation === 'create' && !data.orderNumber) {
           const d = new Date();
@@ -66,6 +67,22 @@ export const PartnerSubscriptions: CollectionConfig = {
           if (after === 'active' && before !== 'active') {
             if (!['payment-submitted', 'awaiting-payment', 'rejected'].includes(String(before))) {
               throw new Error(`An order that is "${before}" cannot be made active.`);
+            }
+            // The package's days start now, and only verified partners receive leads: verify
+            // first, so no paid day goes by without leads.
+            const pid = data.partner ?? originalDoc?.partner;
+            const partner = (await req.payload
+              .findByID({
+                collection: 'partners',
+                id: typeof pid === 'object' ? pid?.id : pid,
+                depth: 0,
+                overrideAccess: true,
+              })
+              .catch(() => null)) as { status?: string; businessName?: string } | null;
+            if (partner?.status !== 'verified') {
+              throw new Error(
+                `${partner?.businessName ?? 'This partner'} is not verified yet. Check their documents and set them to Verified (Partners), then approve the payment, so their package days do not run while they cannot get leads.`,
+              );
             }
             const start = new Date().toISOString();
             data.startsAt = start;
@@ -96,6 +113,24 @@ export const PartnerSubscriptions: CollectionConfig = {
         setImmediate(() => {
           void (async () => {
             if (doc.status === 'active') {
+              // A package with a daily minimum runs every day: leads paused before it was
+              // bought are switched back on (staff can still pause them by hand).
+              if (Number(doc.dailyLeadMin) > 0) {
+                const res = (await (
+                  payload.db as unknown as {
+                    drizzle: { execute: (q: unknown) => Promise<{ rows?: unknown[] }> };
+                  }
+                ).drizzle.execute(
+                  sql`UPDATE partners SET paused = false WHERE id = ${Number(partnerId)} AND paused = true RETURNING id`,
+                )) as { rows?: unknown[] };
+                if (res.rows?.length) {
+                  await notifyPartner(payload, partnerId, {
+                    type: 'account',
+                    title: 'New leads are switched on',
+                    body: `${doc.packageName} gives you at least ${doc.dailyLeadMin} leads a day, so leads cannot stay paused while it runs.`,
+                  });
+                }
+              }
               await notifyPartner(payload, partnerId, {
                 type: 'payment-approved',
                 title: 'Payment approved: package active',
@@ -192,7 +227,31 @@ export const PartnerSubscriptions: CollectionConfig = {
               min: 1,
               admin: { width: '25%' },
             },
-            { name: 'maxPerDay', type: 'number', admin: { width: '25%' } },
+            {
+              name: 'maxPerDay',
+              type: 'number',
+              label: 'Max leads a day',
+              admin: { width: '25%' },
+            },
+            {
+              name: 'dailyLeadMin',
+              type: 'number',
+              min: 1,
+              label: 'Minimum leads a day',
+              validate: (
+                value: unknown,
+                { siblingData }: { siblingData: Record<string, unknown> },
+              ) => {
+                const min = Number(value) || 0;
+                const max = Number(siblingData?.maxPerDay) || 0;
+                return !min || !max || min <= max || 'Cannot be more than "Max leads a day".';
+              },
+              admin: {
+                width: '25%',
+                description:
+                  'We give at least this many a day while it runs (when enough leads come in). The partner cannot pause or lower their daily limit below it. Empty = no minimum.',
+              },
+            },
             {
               name: 'badLeadAllowancePct',
               type: 'number',

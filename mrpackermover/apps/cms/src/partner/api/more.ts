@@ -17,8 +17,9 @@ import {
   TICKET_CATEGORIES,
   TICKET_STATUS,
 } from '../constants.js';
-import { simulate, sweep } from '../engine.js';
-import { marketSettings } from '../settings.js';
+import { dailyMinimums, istDayStart, simulate, sweep } from '../engine.js';
+import { liveCities } from '../cities.js';
+import { marketSettings, paymentsReady } from '../settings.js';
 import { orderOut } from './commerce.js';
 import { partnerOut } from './account.js';
 import { BASE, body, fail, idOf, iso, ok, paging, param, query, withPartner } from './http.js';
@@ -73,7 +74,7 @@ const home: Endpoint = {
       const endToday = new Date();
       endToday.setUTCHours(18, 29, 59, 999);
       if (endToday.getTime() < Date.now()) endToday.setUTCDate(endToday.getUTCDate() + 1);
-      const [fresh, dueToday, thisMonth, wonThisMonth] = await Promise.all([
+      const [fresh, dueToday, thisMonth, wonThisMonth, today, todayMinimum] = await Promise.all([
         count({ stage: { equals: 'new' } }),
         count({
           and: [
@@ -88,6 +89,8 @@ const home: Endpoint = {
             { deliveredAt: { greater_than_equal: monthStart.toISOString() } },
           ],
         }),
+        count({ deliveredAt: { greater_than_equal: istDayStart().toISOString() } }),
+        dailyMinimums(p, [partner.id]).then((m) => m.get(Number(partner.id)) ?? 0),
       ]);
       const unread = await p.count({
         collection: 'partner-notifications',
@@ -129,11 +132,8 @@ const home: Endpoint = {
             type: 'package-ending',
             message: `${x.packageName} ends in ${x.daysLeft} days.`,
           });
-      if (pending.totalDocs)
-        alerts.push({
-          type: 'payment',
-          message: `${pending.totalDocs} order(s) waiting for payment or confirmation.`,
-        });
+      // Orders waiting for payment are `pendingOrders` (the app shows its own card for them),
+      // so they are not repeated here.
       if (complaints.totalDocs)
         alerts.unshift({
           type: 'complaint',
@@ -153,7 +153,7 @@ const home: Endpoint = {
         },
         profileCompletion: profile.profileCompletion,
         packages,
-        leads: { new: fresh, dueToday, thisMonth, wonThisMonth },
+        leads: { new: fresh, dueToday, thisMonth, wonThisMonth, today, todayMinimum },
         unreadNotifications: unread.totalDocs,
         pendingOrders: pending.totalDocs,
         complaintsToAnswer: complaints.totalDocs,
@@ -535,10 +535,12 @@ const meta: Endpoint = {
   handler: async (req) => {
     const s = await marketSettings(req.payload);
     const index = await placeIndex(req.payload);
-    const cities = [...index.byId.values()]
+    const allCities = [...index.byId.values()]
       .filter((p) => p.type === 'city')
       .map((p) => ({ id: Number(p.id), name: p.name }))
       .sort((a, b) => a.name.localeCompare(b.name));
+    // Where leads come from: the cities live on our website.
+    const cities = await liveCities(req.payload);
     return ok({
       moveKinds: MOVE_KINDS.filter((k) => k.value !== 'other'),
       leadStages: ALLOCATION_STAGES,
@@ -553,14 +555,26 @@ const meta: Endpoint = {
         required,
       })),
       cities,
+      // Every city, for "Ask for leads in a new city" (lead requests) only.
+      allCities,
       maxPartnersPerLead: s.maxPartnersPerLead,
       badLeadReportHours: s.badLeadReportHours,
       minAppVersion: s.minAppVersion ?? null,
-      agreement: { version: AGREEMENT_VERSION, url: s.agreementUrl || null },
+      agreement: {
+        version: AGREEMENT_VERSION,
+        url: s.agreementUrl || null,
+        text: s.agreementText?.trim() || null,
+      },
       complaintCategories: COMPLAINT_CATEGORIES,
       complaintStatuses: COMPLAINT_STATUS,
       // Which optional menu items the app shows.
-      features: { referrals: s.referralsEnabled, feedback: true, complaints: true },
+      features: {
+        referrals: s.referralsEnabled,
+        feedback: true,
+        complaints: true,
+        // Packages can be bought (a UPI ID, QR code or bank details are set).
+        payments: paymentsReady(s),
+      },
     });
   },
 };

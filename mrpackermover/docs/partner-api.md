@@ -52,21 +52,23 @@ show each message under its input.
 
 ### 1.2 Error codes
 
-| HTTP | `code`                                      | What the app should do                                              |
-| ---- | ------------------------------------------- | ------------------------------------------------------------------- |
-| 401  | `unauthorized`                              | Token missing/expired/revoked → delete the token, go to **Sign in** |
-| 403  | `account-suspended`                         | Account rejected or suspended → show the message + Support          |
-| 403  | `account-pending`                           | Feature needs a verified account → show "verification pending"      |
-| 403  | `forbidden`                                 | Not allowed                                                         |
-| 404  | `not-found`                                 | Item gone (e.g. a lead taken back) → go back to the list            |
-| 409  | `conflict`                                  | E.g. phone already registered, order not in the right state         |
-| 409  | `package-not-available`                     | Package no longer sold for this partner → refresh packages          |
-| 409  | `service-area-required`                     | The partner has no cities / kinds of move yet → show the picker     |
-| 409  | `report-window-closed` / `already-reported` | Bad-lead report not possible                                        |
-| 422  | `validation`                                | Show `fields` messages                                              |
-| 423  | `locked`                                    | Too many wrong passwords → show message (try in 15 min)             |
-| 429  | `rate-limited`                              | Too many requests → wait and retry                                  |
-| 500  | `server`                                    | Show "Something went wrong" + retry                                 |
+| HTTP | `code`                                      | What the app should do                                               |
+| ---- | ------------------------------------------- | -------------------------------------------------------------------- |
+| 401  | `unauthorized`                              | Token missing/expired/revoked → delete the token, go to **Sign in**  |
+| 403  | `account-suspended`                         | Account rejected or suspended → show the message + Support           |
+| 403  | `account-pending`                           | Feature needs a verified account → show "verification pending"       |
+| 403  | `forbidden`                                 | Not allowed                                                          |
+| 404  | `not-found`                                 | Item gone (e.g. a lead taken back) → go back to the list             |
+| 409  | `conflict`                                  | E.g. phone already registered, order not in the right state          |
+| 409  | `package-not-available`                     | Package no longer sold for this partner → refresh packages           |
+| 409  | `service-area-required`                     | The partner has no cities / kinds of move yet → show the picker      |
+| 409  | `daily-minimum`                             | Pausing while a package with a daily minimum runs → show the message |
+| 409  | `payments-not-ready`                        | Payment details are not set up yet → show the message (call support) |
+| 409  | `report-window-closed` / `already-reported` | Bad-lead report not possible                                         |
+| 422  | `validation`                                | Show `fields` messages                                               |
+| 423  | `locked`                                    | Too many wrong passwords → show message (try in 15 min)              |
+| 429  | `rate-limited`                              | Too many requests → wait and retry                                   |
+| 500  | `server`                                    | Show "Something went wrong" + retry                                  |
 
 ### 1.3 Limits
 
@@ -197,6 +199,8 @@ Wrong current password → `422` with `fields.currentPassword`.
   "statusMessage": null,
   "paused": false,
   "dailyLeadCap": null,
+  "dailyLeadMin": 5,
+  "canPause": false,
   "relationshipManager": { "name": "Sanjay Kumar", "phone": "9xxxxxxxxx", "email": "..." },
   "profileCompletion": { "percent": 80, "missing": ["Email", "GST certificate"] },
   "photo": { "fileId": 88 },
@@ -216,6 +220,16 @@ new leads, e.g. on holiday), `dailyLeadCap` (number or `null`).
 
 **`serviceCities` and `moveKinds` decide which packages the app offers them** (the leads
 themselves follow the packages they buy). Ask for them during onboarding. → `200` updated `Partner`.
+
+**Daily minimum.** `dailyLeadMin` is how many leads a day their running packages promise (each
+package's minimum, added up, never more than the leads left; `0` = none). While it is above 0:
+
+- `paused: true` → `409 daily-minimum` (show the message; `canPause` is `false`, so hide or
+  disable the "Pause leads" switch and say "Your package gives you at least 5 leads a day").
+- `dailyLeadCap` below it → `422` with `fields.dailyLeadCap` ("At least 5 a day while your
+  package runs."). `null` (no limit) is always fine.
+- Only our team can pause them (from the CMS). When a package with a minimum is approved,
+  paused leads are switched back on (they get an `account` push).
 
 #### `GET /me/documents`
 
@@ -318,7 +332,14 @@ Use it to show the profile photo, a document thumbnail, or a payment screenshot.
     "partner": { "id": 7, "businessName": "...", "ownerName": "...", "status": "verified" },
     "profileCompletion": { "percent": 100, "missing": [] },
     "packages": [Order],
-    "leads": { "new": 2, "dueToday": 3, "thisMonth": 18, "wonThisMonth": 4 },
+    "leads": {
+      "new": 2,
+      "dueToday": 3,
+      "thisMonth": 18,
+      "wonThisMonth": 4,
+      "today": 3,
+      "todayMinimum": 5
+    },
     "unreadNotifications": 5,
     "pendingOrders": 0,
     "complaintsToAnswer": 1,
@@ -330,8 +351,11 @@ Use it to show the profile photo, a document thumbnail, or a payment screenshot.
 }
 ```
 
+`leads.today` = leads received today (IST); `leads.todayMinimum` = what their packages promise
+a day (0 = none). Show "Today: 3 of at least 5" when it is above 0.
+
 `packages` = active (and used-up) packages, soonest ending first. `alerts[].type`:
-`complaint` (always first: open Complaints), `documents`, `review`, `account`, `profile`,
+Orders waiting for payment are not in `alerts`; use `pendingOrders` for that card. `complaint` (always first: open Complaints), `documents`, `review`, `account`, `profile`,
 `package`, `package-ending`, `payment`, `paused` — use it to pick an icon and where tapping goes.
 
 ---
@@ -376,6 +400,7 @@ Use it to show the profile photo, a document thumbnail, or a payment screenshot.
   "priceIncludesGst": true,
   "pricePerLead": 100,
   "maxPerDay": null,
+  "dailyLeadMin": 5,
   "badLeadAllowancePct": 15,
   "highlights": ["Each lead shared with at most 2 movers"]
 }
@@ -383,8 +408,9 @@ Use it to show the profile photo, a document thumbnail, or a payment screenshot.
 
 **The partner picks their cities and kinds of move when buying** (several of each):
 
-- **Cities:** when `anyCity` is `true`, offer every city from `/meta.cities`; otherwise only
-  `cities`. At most `maxCities` (`null` = no limit). Show a searchable multi-select with chips.
+- **Cities:** when `anyCity` is `true`, offer the live cities from `/meta.cities`; otherwise only
+  `cities`. A city that is not live → `422` ("We do not get enquiries in one of those cities
+  yet. Ask for leads there instead."). At most `maxCities` (`null` = no limit). Show a searchable multi-select with chips.
 - **Kinds of move:** offer `moveKinds` (labels from `/meta.moveKinds`), multi-select.
 - If a list has exactly one option, pre-select it.
 
@@ -393,6 +419,11 @@ Money: `total` is what they pay. `price` is before GST and `gstAmount` the GST. 
 GST); otherwise it is added on top. `pricePerLead` is the advertised price ÷ leads (₹6,000 ÷
 60 = ₹100). Show the package card as: **60 leads · ₹6,000** (`total`), "₹100 per lead",
 "incl. GST" or "+ ₹… GST".
+
+`dailyLeadMin` (or `null`) = the package gives at least this many leads a day while it runs,
+when enough enquiries come in for the picked cities and kinds. Show it on the card ("At least 5
+leads a day") and before buying: while it runs, the partner cannot pause leads or set a lower
+daily limit. `maxPerDay` (or `null`) is the most a day; a minimum is never above it.
 
 Packages are shown when they match the partner's profile cities/kinds (or have no list).
 
@@ -421,7 +452,11 @@ updated to include them.
 
 Refusals:
 
-- `409 service-area-required`: nothing sent and the profile has no cities or no kinds →
+- `409 payments-not-ready`: our payment details are not set up yet (`/meta.features.payments`
+  is `false`; show "Buying opens soon, call us" instead of the Buy button).
+- `409 service-area-required`: nothing sent and the profile has no cities or no kinds, or (for
+  a package for any city) none of the profile's cities is live; `fields.cities` then lists the
+  live cities →
   show the city / kind picker (`fields` says which is missing).
 - `409 package-not-available`: their area is set but this package covers none of it.
 - `422 validation`: what was picked is wrong, e.g. more cities than `maxCities`
@@ -966,7 +1001,7 @@ Their requests also tell us where partners want leads.
 ```
 
 `cities` (1–10 city ids from `/meta.cities`) is required; `moveKinds`, `leadsPerWeek` (1–1000)
-and `note` are optional. At most 3 open requests → `409`.
+and `note` (up to 1000 characters, else `422`) are optional. At most 3 open requests → `409`.
 
 → `201`
 
@@ -992,8 +1027,13 @@ Packages: buying one is the fastest way to get leads there.
 
 #### `GET /lead-requests?page=1` → `LeadRequest[]`
 
-Status: `new` · `in-touch` ("We are in touch") · `done`. `reply` is our team's answer (a
-`lead-request` push arrives when we reply).
+Status: `new` · `in-touch` ("We are in touch") · `done` · `cancelled` ("Withdrawn by the
+partner"). `reply` is our team's answer (a `lead-request` push arrives when we reply).
+
+#### `POST /lead-requests/:id/cancel`
+
+The partner withdraws a request they no longer need (only `new` or `in-touch`; otherwise `409`).
+→ `200` the request with `status: "cancelled"`. Our team closes requests as `done`.
 
 ---
 
@@ -1018,13 +1058,22 @@ Everything for dropdowns and labels — **fetch at start-up and cache**, don't h
     "maxPartnersPerLead": 2,
     "badLeadReportHours": 48,
     "minAppVersion": "1.0.0",
-    "agreement": { "version": "2026-12-15", "url": null },
+    "allCities": [{ "id": 31, "name": "Agra" }, ...],
+    "agreement": { "version": "2026-12-15", "url": null, "text": "Partner agreement…" },
     "complaintCategories": [{ "value": "no-show", "label": "Did not turn up" }, ...],
     "complaintStatuses": [...],
-    "features": { "referrals": false, "feedback": true, "complaints": true }
+    "features": { "referrals": false, "feedback": true, "complaints": true, "payments": true }
   }
 }
 ```
+
+**Cities:** `cities` = the cities live on our website, where enquiries come from. Use it for
+the business city, service cities and package picks. `allCities` = every city we know, only for
+"Ask for leads in a new city" (lead requests).
+
+**Agreement:** `agreement.text` is the partner agreement our team writes in the CMS (plain text;
+a blank line = new paragraph). Show it in a sheet when the partner taps "partner agreement" at
+sign-up (`url` is an optional web page with the same text).
 
 If the app's version is below `minAppVersion`, show a "please update" screen. `features` says
 which optional menu items to show (Refer a friend is switched on by our team in the CMS).
@@ -1052,7 +1101,7 @@ which optional menu items to show (Refer a friend is switched on by our team in 
 | Customer complaints                         | `GET /complaints`, `GET /complaints/:id`, `POST /complaints/:id/reply`                                             |
 | App feedback                                | `GET /feedback/form`, `POST /feedback`                                                                             |
 | Refer a friend                              | `GET /referrals`; sign-up: `GET /auth/referral-code/:code`                                                         |
-| Ask for more leads                          | `POST /lead-requests`, `GET /lead-requests`                                                                        |
+| Ask for more leads                          | `POST /lead-requests`, `GET /lead-requests`, `POST /lead-requests/:id/cancel`                                      |
 
 **Not in this app (agreed):** banner ads, website builder, rider/tempo recruitment, ad banners
 on Home, help videos, a "live leads" ticker.
@@ -1118,6 +1167,8 @@ export interface Partner {
   statusMessage: string | null;
   paused: boolean;
   dailyLeadCap: number | null;
+  dailyLeadMin: number;
+  canPause: boolean;
   relationshipManager: { name: string; phone: string | null; email: string | null } | null;
   profileCompletion: { percent: number; missing: string[] };
   photo: { fileId: number } | null;
@@ -1149,6 +1200,7 @@ export interface Package {
   priceIncludesGst: boolean;
   pricePerLead: number | null;
   maxPerDay: number | null;
+  dailyLeadMin: number | null;
   badLeadAllowancePct: number;
   highlights: string[];
 }
@@ -1158,6 +1210,7 @@ export interface Order {
   orderNumber: string;
   status: OrderStatus;
   statusLabel: string;
+  dailyLeadMin: number | null;
   packageId: number | null;
   packageName: string;
   moveKinds: string[];

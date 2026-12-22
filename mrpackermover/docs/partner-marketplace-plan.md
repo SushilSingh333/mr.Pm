@@ -54,6 +54,17 @@ The app developers' guide is [partner-api.md](partner-api.md).
     Support, Refer a friend, App feedback.
   - A package whose leads are all delivered tells the partner ("All leads delivered").
 - **Only admins and lead handlers** can Keep / Give now; salespeople cannot.
+- **Packages (16-22 Dec 2026):** a package is leads + price (e.g. 60 / ₹6,000, 130 / ₹11,000,
+  230 / ₹20,000); the partner picks cities and kinds of move when buying (package lists only
+  limit the choice; `maxCities`); "Price includes GST" option. Orders without picks use the
+  profile; `409 service-area-required` when there is none.
+- **Daily minimum ("Minimum leads a day", per package, copied to the order, Sajan sir's ask):**
+  while a package with one runs, the partner cannot pause (`409 daily-minimum`) or set a daily
+  limit below it; partners below today's minimum are served first; optionally (Selling tab)
+  leads we would keep go to them; approving such a package unpauses the partner; the Partner
+  desk lists "Today's lead minimums" and the team gets one alert from 5 PM IST when some are
+  behind. Only staff can pause such a partner.
+- **Lead requests** can be withdrawn by the partner (`cancelled`); note up to 1000 characters.
 - **Added 15 Dec 2026 (app team's request):**
   - **Customer complaints** (Partners → Customer complaints): staff log a complaint against a
     partner (optionally one of their leads); the partner replies in the app (text + photo);
@@ -67,7 +78,7 @@ The app developers' guide is [partner-api.md](partner-api.md).
   - A partner with orders, leads, complaints or tickets cannot be deleted (suspend instead).
   - No email verification (user's call).
 - **No OpenAPI file or mock server**: the guide plus the end-to-end test
-  (`apps/cms/src/scripts/verify-partner-api.ts`, 99 checks) is the contract.
+  (`apps/cms/src/scripts/verify-partner-api.ts`, 117 checks) is the contract.
 - The partner agreement link is a CMS setting and stays empty until that page exists.
 - Code: `apps/cms/src/partner/` (collections, engine, API), lead classification in
   `src/lib/lead-classify.ts` + `src/fields/lead-classification.ts`. Sweep timer:

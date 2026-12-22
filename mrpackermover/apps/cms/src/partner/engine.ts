@@ -3,7 +3,9 @@ import type { CollectionAfterChangeHook, CollectionBeforeChangeHook, Payload } f
 import { classifyLead } from '../fields/lead-classification.js';
 import { ROUTING_STAGES } from '../components/dashboard/lead-status.js';
 import { MAX_PARTNERS_PER_LEAD } from './constants.js';
+import { demandByCity, minimumsToday, shortCities } from './desk.js';
 import { ledger } from './ledger.js';
+import { alertStaff } from './staff-alerts.js';
 import { notifyPartner } from './notify.js';
 import { keepRuleCities, marketSettings, type KeepRule, type MarketSettings } from './settings.js';
 
@@ -196,15 +198,47 @@ interface Candidate {
   why: string;
   deficit: number;
   lastAt: number;
+  /** The package has a daily minimum and has not reached it today: served first. */
+  belowMin: boolean;
 }
 
-const istDayStart = (now = new Date()): Date => {
+export const istDayStart = (now = new Date()): Date => {
   const ist = new Date(now.getTime() + 5.5 * 3600000);
   ist.setUTCHours(0, 0, 0, 0);
   return new Date(ist.getTime() - 5.5 * 3600000);
 };
 
-/** Partners who can take this lead now, best first. */
+/**
+ * Each partner's daily minimum right now: the "Minimum leads a day" of every package they
+ * have running, added up, and never more than the leads those packages have left. While it
+ * is above 0 the partner cannot pause leads or set their own daily limit below it.
+ */
+export async function dailyMinimums(
+  payload: Payload,
+  partnerIds: (number | string)[],
+): Promise<Map<number, number>> {
+  const ids = [...new Set(partnerIds.map(Number).filter(Number.isFinite))];
+  if (!ids.length) return new Map();
+  const res = await db(payload)
+    .execute(
+      sql`
+    SELECT s.partner_id AS pid,
+           SUM(LEAST(COALESCE(s.daily_lead_min, 0),
+                     GREATEST(0, COALESCE(s.leads_total, 0) + COALESCE(s.leads_credited, 0)
+                                 + COALESCE(s.extra_leads, 0) - COALESCE(s.leads_delivered, 0)))) AS min
+      FROM partner_subscriptions s
+     WHERE s.partner_id IN ${ids} AND s.status = 'active' AND s.ends_at > now()
+       AND COALESCE(s.daily_lead_min, 0) > 0
+     GROUP BY s.partner_id`,
+    )
+    .catch(() => ({ rows: [] as Row[] }));
+  return new Map((res.rows ?? []).map((r) => [Number(r.pid), Number(r.min ?? 0)]));
+}
+
+/**
+ * Partners who can take this lead now, best first: packages below today's minimum first,
+ * then the package furthest behind its pace, then whoever waited longest.
+ */
 export async function candidatesFor(
   payload: Payload,
   lead: Row,
@@ -275,6 +309,7 @@ export async function candidatesFor(
            BOOL_OR(customer_phone = ${phone} AND delivered_at >= ${new Date(now.getTime() - 30 * 86400000).toISOString()}) AS seen
       FROM lead_allocations WHERE partner_id IN ${[...okPartner.keys()]} GROUP BY partner_id`);
   const byPartner = new Map((pstats.rows ?? []).map((r) => [Number(r.pid), r]));
+  const minimums = await dailyMinimums(payload, [...okPartner.keys()]);
 
   const best = new Map<number, Candidate>();
   for (const s of subs) {
@@ -283,7 +318,9 @@ export async function candidatesFor(
     if (!p || exclude.has(String(pid))) continue;
     const ps = byPartner.get(pid);
     if (ps?.seen) continue;
-    if (p.dailyLeadCap && Number(ps?.today ?? 0) >= Number(p.dailyLeadCap)) continue;
+    // Their own daily limit, but never below what their packages promise a day.
+    const cap = p.dailyLeadCap ? Math.max(Number(p.dailyLeadCap), minimums.get(pid) ?? 0) : 0;
+    if (cap && Number(ps?.today ?? 0) >= cap) continue;
     const st = bySub.get(Number(s.id));
     const delivered = Number(st?.delivered ?? 0);
     const credited = Number(st?.credited ?? 0);
@@ -296,24 +333,34 @@ export async function candidatesFor(
     const share = Math.min(1, Math.max(0, (now.getTime() - start) / Math.max(1, end - start)));
     const deficit = (Number(s.leadsTotal ?? 0) + credited) * share - delivered;
     const lastAt = ps?.last ? new Date(String(ps.last)).getTime() : 0;
+    const todayMin = Math.min(Number(s.dailyLeadMin ?? 0), remaining);
+    const todayGot = Number(st?.today ?? 0);
+    const belowMin = todayMin > 0 && todayGot < todayMin;
     const cand: Candidate = {
       partnerId: pid,
       subscriptionId: Number(s.id),
       deficit,
       lastAt,
-      why: `Package ${s.orderNumber ?? s.id}: ${remaining} leads left, ${deficit >= 0 ? `${deficit.toFixed(1)} behind pace` : 'ahead of pace'}; last lead ${lastAt ? new Date(lastAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never'}.`,
+      belowMin,
+      why: `Package ${s.orderNumber ?? s.id}: ${remaining} leads left, ${belowMin ? `below today's minimum (${todayGot} of ${todayMin}), ` : ''}${deficit >= 0 ? `${deficit.toFixed(1)} behind pace` : 'ahead of pace'}; last lead ${lastAt ? new Date(lastAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never'}.`,
     };
-    // A partner with several packages uses the one ending soonest.
+    // A partner with several packages: one below today's minimum first, else the one
+    // ending soonest.
     const prev = best.get(pid);
     if (!prev) best.set(pid, cand);
-    else {
+    else if (cand.belowMin !== prev.belowMin) {
+      if (cand.belowMin) best.set(pid, cand);
+    } else {
       const prevEnd = new Date(
         String(subs.find((x) => Number(x.id) === prev.subscriptionId)?.endsAt),
       ).getTime();
       if (end < prevEnd) best.set(pid, { ...cand, deficit: Math.max(cand.deficit, prev.deficit) });
     }
   }
-  return [...best.values()].sort((a, b) => b.deficit - a.deficit || a.lastAt - b.lastAt);
+  return [...best.values()].sort(
+    (a, b) =>
+      Number(b.belowMin) - Number(a.belowMin) || b.deficit - a.deficit || a.lastAt - b.lastAt,
+  );
 }
 
 /* ── Giving a lead ────────────────────────────────────────────────────────── */
@@ -386,13 +433,35 @@ export function runForLead(payload: Payload, leadId: Id): Promise<string> {
       SELECT 1 FROM lead_allocations WHERE customer_phone = ${phone} AND lead_id <> ${Number(leadId)}
         AND delivered_at >= ${new Date(Date.now() - 30 * 86400000).toISOString()} LIMIT 1`);
     const kept = await keptTodayCounts(payload, leadId);
-    const verdict = verdictFor(
+    let verdict = verdictFor(
       lead,
       s,
       new Date(),
       (prior.rows ?? []).length > 0,
       (id) => kept.get(id) ?? 0,
     );
+
+    // A lead we would keep goes to partners still below today's package minimum, when staff
+    // switched that on. Only a fresh lead nobody has worked yet, and only to those partners;
+    // it does not count towards the keep rule's number for the day.
+    let onlyBelowMin = false;
+    if (
+      verdict.status === 'kept' &&
+      s.fillDailyMinimums &&
+      !lead.marketKeep &&
+      !active.length &&
+      ENGAGED_OK.has(String(lead.status ?? 'new'))
+    ) {
+      const exclude = new Set(allocs.map((a) => String(idOf(a.partner))));
+      if ((await candidatesFor(payload, lead, exclude)).some((c) => c.belowMin)) {
+        onlyBelowMin = true;
+        verdict = {
+          status: 'sellable',
+          reason: `${verdict.reason.replace(/\.$/, '')}, but a partner is below today's lead minimum.`,
+          rule: 'Daily minimum',
+        };
+      }
+    }
 
     if (verdict.status !== 'sellable') {
       // Already with partners: keep saying so, whatever the rules say now.
@@ -423,7 +492,9 @@ export function runForLead(payload: Payload, leadId: Id): Promise<string> {
       return 'offered';
     }
     const exclude = new Set(allocs.map((a) => String(idOf(a.partner))));
-    const cands = (await candidatesFor(payload, lead, exclude)).slice(0, need);
+    const cands = (await candidatesFor(payload, lead, exclude))
+      .filter((c) => !onlyBelowMin || c.belowMin)
+      .slice(0, need);
     let given = 0;
     for (const c of cands) {
       try {
@@ -755,9 +826,45 @@ export function kickEngine(payload: Payload, _why: string): void {
  * activated): leads waiting for their sell time or unsold, packages that ended, unpaid
  * orders, and "package ending" reminders.
  */
+let minimumAlertDay = '';
+
 export async function sweep(payload: Payload): Promise<Record<string, number>> {
   const out = { checked: 0, offered: 0, expired: 0, cancelled: 0, reminded: 0 };
   const s = await marketSettings(payload, true);
+
+  // From 5 PM (IST), once a day: tell the team which packages are behind today's minimum,
+  // so they can give leads by hand before the day ends. The list is on the Partner desk.
+  const istNow = new Date(Date.now() + 5.5 * 3600000);
+  const istDayKey = istNow.toISOString().slice(0, 10);
+  if (istNow.getUTCHours() >= 17 && minimumAlertDay !== istDayKey) {
+    minimumAlertDay = istDayKey;
+    const behind = (await minimumsToday(payload).catch(() => [])).filter((m) => m.behind);
+    if (behind.length) {
+      alertStaff(payload, null, {
+        title: `${behind.length} partner${behind.length === 1 ? ' is' : 's are'} behind today's lead minimum`,
+        body: behind
+          .slice(0, 4)
+          .map((m) => `${m.partner}: ${m.today} of ${m.minimum}`)
+          .join(' · '),
+        url: '/admin/partner-desk',
+        tag: `daily-minimum-${istDayKey}`,
+      });
+    }
+    // Cities where partners get fewer leads than their packages need: bring in more
+    // enquiries there (ads, keep fewer for us). The same list as the desk's "Short" tags.
+    const short = shortCities(await demandByCity(payload).catch(() => []));
+    if (short.length) {
+      alertStaff(payload, null, {
+        title: `Partners need more leads in ${short.length} cit${short.length === 1 ? 'y' : 'ies'}`,
+        body: short
+          .slice(0, 4)
+          .map((c) => `${c.city}: need ${c.perDay} a day, getting ${c.givenADay}`)
+          .join(' · '),
+        url: '/admin/partner-desk',
+        tag: `cities-short-${istDayKey}`,
+      });
+    }
+  }
   const since = new Date(Date.now() - Math.max(s.staleAfterHours, 1) * 3600000).toISOString();
 
   // Recent leads the engine may still act on.

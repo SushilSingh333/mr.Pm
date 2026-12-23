@@ -46,10 +46,20 @@ The app developers' guide is [partner-api.md](partner-api.md).
     "customer asked not to share"), the decision and why, and _Given to partners_.
   - **Partners → Leads given to partners**: give a lead by hand (or free), take it back,
     decide bad-lead reports.
-  - Partners (setting Verified also approves their submitted documents), Partner files,
-    Lead packages, Partner orders (payment screenshot shown; set Active to approve), Partner
-    tickets (a partner's reply puts it back to Open), Customer complaints, App feedback,
-    Referrals, Lead requests, Partner ledger (append-only).
+  - Partners (setting Verified also approves their submitted documents; tabs Business /
+    Documents / Orders & leads / Support / History), Lead packages, Partner orders (Payment
+    first, then the package as bought, folded; set Active to approve), Partner tickets (a
+    partner's reply puts it back to Open), Customer complaints, App feedback, Referrals, Lead
+    requests. Partner files and the append-only Partner ledger are off the menu (`group:
+false`) and shown on the partner's Documents and History tabs.
+  - **Sell a package by hand** (Partner desk button, 23 Dec 2026; the way to sell until in-app
+    payment is set up): a new Partner order with only the partner and package picked fills
+    itself from the package (priced like the app) and the partner's cities and kinds; created
+    as **Active**, it starts at once like an approval (verified partners only).
+  - A save the CMS refuses shows its reason on the form (`partner/staff-error.ts`, a 400);
+    a plain `Error` in a hook shows only "Something went wrong" in production.
+  - Pickers in partner forms have no "+" (create from inside the form): `pickOnly` in
+    `partner/index.ts`.
   - **Partner marketplace** global: Selling (above; OFF by default), Payment details,
     Support, Refer a friend, App feedback.
   - A package whose leads are all delivered tells the partner ("All leads delivered").

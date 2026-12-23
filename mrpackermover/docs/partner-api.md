@@ -393,12 +393,12 @@ Orders waiting for payment are not in `alerts`; use `pendingOrders` for that car
   "anyMoveKind": true,
   "leadCount": 60,
   "validityDays": 60,
-  "price": 5085,
+  "price": 6000,
   "gstRate": 18,
-  "gstAmount": 915,
-  "total": 6000,
-  "priceIncludesGst": true,
-  "pricePerLead": 100,
+  "gstAmount": 1080,
+  "total": 7080,
+  "priceIncludesGst": false,
+  "pricePerLead": 118,
   "maxPerDay": null,
   "dailyLeadMin": 5,
   "badLeadAllowancePct": 15,
@@ -414,11 +414,11 @@ Orders waiting for payment are not in `alerts`; use `pendingOrders` for that car
 - **Kinds of move:** offer `moveKinds` (labels from `/meta.moveKinds`), multi-select.
 - If a list has exactly one option, pre-select it.
 
-Money: `total` is what they pay. `price` is before GST and `gstAmount` the GST. When
-`priceIncludesGst` is `true` the GST is inside the advertised price (₹6,000 = ₹5,085 + ₹915
-GST); otherwise it is added on top. `pricePerLead` is the advertised price ÷ leads (₹6,000 ÷
-60 = ₹100). Show the package card as: **60 leads · ₹6,000** (`total`), "₹100 per lead",
-"incl. GST" or "+ ₹… GST".
+Money: `total` is what they pay, GST included. `price` is before GST and `gstAmount` the GST
+(usually GST is added on top: ₹6,000 + ₹1,080 = ₹7,080; when `priceIncludesGst` is `true` our
+team typed a final price with GST inside it). `pricePerLead` = `total` ÷ leads, GST included
+(₹7,080 ÷ 60 = ₹118). Show the card as **60 leads · ₹7,080** (`total`), "₹6,000 + ₹1,080 GST",
+"₹118 per lead".
 
 `dailyLeadMin` (or `null`) = the package gives at least this many leads a day while it runs,
 when enough enquiries come in for the picked cities and kinds. Show it on the card ("At least 5

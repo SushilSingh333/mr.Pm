@@ -384,7 +384,7 @@ try {
   const mine = (list.body.data ?? []).find((p: J) => p.id === pkg.id);
   check(
     'packages show price, GST and total',
-    mine?.gstAmount === 900 && mine?.total === 5900 && mine?.pricePerLead === 500,
+    mine?.gstAmount === 900 && mine?.total === 5900 && mine?.pricePerLead === 590,
   );
   const blocked = await call('GET', '/packages', tC);
   check('an unverified partner can still see packages', blocked.status === 200);
@@ -984,6 +984,26 @@ try {
         overrideAccess: true,
       })
     ).totalDocs === 1,
+  );
+  // Staff give the kept lead by hand, leaving the order empty: the partner's best package
+  // pays for it.
+  let byHand: J | null = null;
+  let byHandError = '';
+  try {
+    byHand = (await payload.create({
+      collection: 'lead-allocations',
+      data: { lead: k1.id, partner: pA.id } as never,
+      depth: 0,
+      overrideAccess: true,
+      user: admin as never,
+    })) as J;
+  } catch (e) {
+    byHandError = (e as Error).message;
+  }
+  check(
+    'staff can give a lead by hand, paid from the partner’s package',
+    byHand?.source === 'admin' && typeof byHand?.subscription === 'number',
+    byHandError || JSON.stringify({ source: byHand?.source, sub: byHand?.subscription }),
   );
   const k3 = await keepLead('13', { source: 'webhook', sourceDetail: 'CallerDesk IVR' });
   check(
@@ -1709,6 +1729,45 @@ try {
     check(
       'and the desk checklist flags it as required',
       (await setupChecklist(payload)).some((x) => x.key === 'payments' && !x.done && x.required),
+    );
+  }
+
+  /* 13f. Sold on the phone: no payment details needed, staff create the order as Active */
+  {
+    const { priceOf } = await import('../partner/pricing.js');
+    const sold = (await payload.create({
+      collection: 'partner-subscriptions',
+      data: {
+        partner: pD.id,
+        package: pkg.id,
+        status: 'active',
+        payment: { method: 'cash' },
+      } as never,
+      depth: 0,
+      overrideAccess: true,
+      user: admin as never,
+    })) as J;
+    await wait(1500);
+    check(
+      'staff can sell a package by hand: the package fills it in, and Active starts it now',
+      sold.packageName === (pkg as J).name &&
+        sold.total === priceOf(pkg as J).total &&
+        sold.leadsTotal === (pkg as J).leadCount &&
+        Boolean(sold.startsAt && sold.endsAt) &&
+        (sold.cities as unknown[]).map(Number).includes(Number(noida.id)) &&
+        (sold.moveKinds as string[]).includes('local-household'),
+      JSON.stringify({
+        name: sold.packageName,
+        total: sold.total,
+        cities: sold.cities,
+        kinds: sold.moveKinds,
+      }),
+    );
+    check(
+      'and the partner is told it is active',
+      ((await call('GET', '/notifications', tD)).body.data ?? []).filter(
+        (n: J) => n.type === 'payment-approved',
+      ).length >= 2,
     );
   }
 

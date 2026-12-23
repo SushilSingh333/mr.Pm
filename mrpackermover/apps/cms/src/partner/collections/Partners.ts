@@ -7,6 +7,7 @@ import { kickEngine } from '../engine.js';
 import { notifyPartner } from '../notify.js';
 import { ledger } from '../ledger.js';
 import { newReferralCode } from '../referrals.js';
+import { StaffError } from '../staff-error.js';
 
 /**
  * Partners: the packers-and-movers businesses that buy our spare leads through the partner
@@ -65,7 +66,7 @@ export const Partners: CollectionConfig = {
             overrideAccess: true,
           });
           if (n.totalDocs) {
-            throw new Error(
+            throw new StaffError(
               'This partner has orders, leads, complaints or tickets, so it is kept for the record. Set the status to Suspended instead.',
             );
           }
@@ -112,13 +113,13 @@ export const Partners: CollectionConfig = {
         }
         if (typeof data.phone === 'string') {
           const core = phoneCore(data.phone);
-          if (!core) throw new Error('Phone must be a 10-digit Indian mobile number');
+          if (!core) throw new StaffError('Phone must be a 10-digit Indian mobile number');
           data.phone = core;
         }
         // Admin password reset: a new password typed into the (unsaved) field below.
         if (typeof data.newPassword === 'string' && data.newPassword.length > 0) {
           if (data.newPassword.length < MIN_PASSWORD) {
-            throw new Error(`The new password needs at least ${MIN_PASSWORD} characters`);
+            throw new StaffError(`The new password needs at least ${MIN_PASSWORD} characters`);
           }
           data.passwordHash = await hashPassword(data.newPassword);
           data.sessionVersion = Number(originalDoc?.sessionVersion ?? 0) + 1;
@@ -195,91 +196,171 @@ export const Partners: CollectionConfig = {
   },
   fields: [
     {
-      type: 'row',
-      fields: [
-        { name: 'businessName', type: 'text', required: true, admin: { width: '50%' } },
-        { name: 'ownerName', type: 'text', required: true, admin: { width: '50%' } },
-      ],
-    },
-    {
-      type: 'row',
-      fields: [
+      type: 'tabs',
+      tabs: [
         {
-          name: 'phone',
-          type: 'text',
-          required: true,
-          unique: true,
-          index: true,
-          admin: { width: '50%' },
+          label: 'Business',
+          fields: [
+            {
+              type: 'row',
+              fields: [
+                { name: 'businessName', type: 'text', required: true, admin: { width: '50%' } },
+                { name: 'ownerName', type: 'text', required: true, admin: { width: '50%' } },
+              ],
+            },
+            {
+              type: 'row',
+              fields: [
+                {
+                  name: 'phone',
+                  type: 'text',
+                  required: true,
+                  unique: true,
+                  index: true,
+                  admin: { width: '50%' },
+                },
+                { name: 'email', type: 'email', admin: { width: '50%' } },
+              ],
+            },
+            { name: 'address', type: 'textarea' },
+            {
+              type: 'row',
+              fields: [
+                {
+                  name: 'city',
+                  type: 'relationship',
+                  relationTo: 'locations',
+                  filterOptions: { type: { equals: 'city' } },
+                  admin: { width: '50%', description: 'Where the business is based.' },
+                },
+                {
+                  name: 'yearsInBusiness',
+                  type: 'number',
+                  min: 0,
+                  max: 100,
+                  admin: { width: '25%' },
+                },
+                { name: 'teamSize', type: 'number', min: 0, max: 10000, admin: { width: '25%' } },
+              ],
+            },
+            {
+              name: 'serviceCities',
+              type: 'relationship',
+              relationTo: 'locations',
+              hasMany: true,
+              filterOptions: { type: { equals: 'city' } },
+              label: 'Cities they work in',
+              admin: {
+                description:
+                  'Decides which packages the app shows them. Their leads come from the cities of the packages they buy.',
+              },
+            },
+            {
+              name: 'moveKinds',
+              type: 'select',
+              hasMany: true,
+              label: 'Kinds of move',
+              options: options(MOVE_KINDS.filter((k) => k.value !== 'other')),
+            },
+            { name: 'about', type: 'textarea', maxLength: 1000 },
+            {
+              type: 'row',
+              fields: [
+                { name: 'gstNumber', type: 'text', label: 'GST number', admin: { width: '50%' } },
+                { name: 'panNumber', type: 'text', label: 'PAN number', admin: { width: '50%' } },
+              ],
+            },
+          ],
         },
-        { name: 'email', type: 'email', admin: { width: '50%' } },
-      ],
-    },
-    { name: 'address', type: 'textarea' },
-    {
-      type: 'row',
-      fields: [
         {
-          name: 'city',
-          type: 'relationship',
-          relationTo: 'locations',
-          filterOptions: { type: { equals: 'city' } },
-          admin: { width: '50%', description: 'Where the business is based.' },
+          label: 'Documents',
+          description: 'Setting the partner to Verified approves the documents they sent.',
+          fields: [
+            {
+              name: 'files',
+              type: 'join',
+              collection: 'partner-files',
+              on: 'partner',
+              label: 'Documents and photos',
+              defaultSort: '-createdAt',
+              admin: { defaultColumns: ['filename', 'kind', 'status', 'createdAt'] },
+            },
+          ],
         },
-        { name: 'yearsInBusiness', type: 'number', min: 0, max: 100, admin: { width: '25%' } },
-        { name: 'teamSize', type: 'number', min: 0, max: 10000, admin: { width: '25%' } },
+        {
+          label: 'Orders & leads',
+          fields: [
+            {
+              name: 'subscriptions',
+              type: 'join',
+              collection: 'partner-subscriptions',
+              on: 'partner',
+              label: 'Orders',
+              defaultSort: '-createdAt',
+              admin: {
+                defaultColumns: ['orderNumber', 'packageName', 'total', 'status', 'endsAt'],
+              },
+            },
+            {
+              name: 'leadsGiven',
+              type: 'join',
+              collection: 'lead-allocations',
+              on: 'partner',
+              label: 'Leads given',
+              defaultSort: '-deliveredAt',
+              admin: { defaultColumns: ['lead', 'stage', 'status', 'deliveredAt'] },
+            },
+          ],
+        },
+        {
+          label: 'Support',
+          fields: [
+            {
+              name: 'tickets',
+              type: 'join',
+              collection: 'partner-tickets',
+              on: 'partner',
+              label: 'Support messages',
+              defaultSort: '-updatedAt',
+              admin: { defaultColumns: ['subject', 'category', 'status', 'updatedAt'] },
+            },
+            {
+              name: 'complaints',
+              type: 'join',
+              collection: 'partner-complaints',
+              on: 'partner',
+              label: 'Customer complaints',
+              defaultSort: '-createdAt',
+              admin: { defaultColumns: ['summary', 'category', 'status', 'createdAt'] },
+            },
+            {
+              name: 'referralsMade',
+              type: 'join',
+              collection: 'partner-referrals',
+              on: 'referrer',
+              label: 'Movers they referred',
+              defaultSort: '-createdAt',
+              admin: { defaultColumns: ['title', 'status', 'createdAt'] },
+            },
+          ],
+        },
+        {
+          label: 'History',
+          description:
+            'Every lead given, taken back or credited, every payment and status change. Cannot be edited.',
+          fields: [
+            {
+              name: 'history',
+              type: 'join',
+              collection: 'partner-ledger',
+              on: 'partner',
+              label: 'History',
+              defaultSort: '-createdAt',
+              admin: { defaultColumns: ['createdAt', 'event', 'note', 'amount', 'byName'] },
+            },
+          ],
+        },
       ],
-    },
-    {
-      name: 'serviceCities',
-      type: 'relationship',
-      relationTo: 'locations',
-      hasMany: true,
-      filterOptions: { type: { equals: 'city' } },
-      admin: { description: 'Cities they take moves from. Leads are matched on these.' },
-    },
-    {
-      name: 'moveKinds',
-      type: 'select',
-      hasMany: true,
-      options: options(MOVE_KINDS.filter((k) => k.value !== 'other')),
-      admin: { description: 'Kinds of move they do.' },
-    },
-    { name: 'about', type: 'textarea', maxLength: 1000 },
-    {
-      type: 'row',
-      fields: [
-        { name: 'gstNumber', type: 'text', admin: { width: '50%' } },
-        { name: 'panNumber', type: 'text', admin: { width: '50%' } },
-      ],
-    },
-    {
-      name: 'files',
-      type: 'join',
-      collection: 'partner-files',
-      on: 'partner',
-      admin: { description: 'Documents and files this partner uploaded.' },
-    },
-    {
-      name: 'subscriptions',
-      type: 'join',
-      collection: 'partner-subscriptions',
-      on: 'partner',
-      admin: { description: 'Packages bought.' },
-    },
-    {
-      name: 'complaints',
-      type: 'join',
-      collection: 'partner-complaints',
-      on: 'partner',
-      admin: { description: 'Customer complaints about this partner.' },
-    },
-    {
-      name: 'referralsMade',
-      type: 'join',
-      collection: 'partner-referrals',
-      on: 'referrer',
-      label: 'Movers they referred',
     },
     // ── Sidebar: status and staff controls ──
     {

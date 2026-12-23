@@ -105,12 +105,14 @@ export const PartnerTickets: CollectionConfig = {
         {
           name: 'relatedSubscription',
           type: 'relationship',
+          label: 'Order',
           relationTo: 'partner-subscriptions',
           admin: { width: '50%' },
         },
         {
           name: 'relatedAllocation',
           type: 'relationship',
+          label: 'Lead',
           relationTo: 'lead-allocations',
           admin: { width: '50%' },
         },
@@ -119,7 +121,10 @@ export const PartnerTickets: CollectionConfig = {
     {
       name: 'messages',
       type: 'array',
-      admin: { description: 'The conversation. Add a row to reply.' },
+      admin: {
+        description:
+          'The conversation, oldest first. To reply: Add Message, type it, Save. The partner gets a notification.',
+      },
       fields: [
         { name: 'body', type: 'textarea', required: true, maxLength: 4000 },
         {
@@ -162,8 +167,26 @@ export const PartnerTickets: CollectionConfig = {
       filterOptions: { role: { in: ['admin', 'handler', 'sales'] } },
       admin: { position: 'sidebar' },
     },
-    { name: 'firstResponseAt', type: 'date', admin: { position: 'sidebar', readOnly: true } },
-    { name: 'resolvedAt', type: 'date', admin: { position: 'sidebar', readOnly: true } },
+    {
+      name: 'firstResponseAt',
+      type: 'date',
+      label: 'First replied',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.firstResponseAt),
+      },
+    },
+    {
+      name: 'resolvedAt',
+      type: 'date',
+      label: 'Resolved',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.resolvedAt),
+      },
+    },
   ],
 };
 
@@ -220,7 +243,8 @@ export const PartnerLedger: CollectionConfig = {
   slug: 'partner-ledger',
   labels: { singular: 'Ledger entry', plural: 'Partner ledger' },
   admin: {
-    group: 'Partners',
+    // Not in the menu: opened from a partner's page (Documents / History tabs).
+    group: false,
     useAsTitle: 'event',
     defaultColumns: ['createdAt', 'partner', 'event', 'lead', 'amount', 'byName'],
     description: 'Every lead given, taken back or credited, and every payment. Cannot be edited.',
@@ -229,13 +253,23 @@ export const PartnerLedger: CollectionConfig = {
   access: { read: staff, create: nobody, update: nobody, delete: nobody },
   fields: [
     { name: 'partner', type: 'relationship', relationTo: 'partners', index: true },
-    { name: 'event', type: 'text', required: true, index: true },
+    { name: 'event', type: 'text', label: 'What happened', required: true, index: true },
     { name: 'lead', type: 'relationship', relationTo: 'leads' },
-    { name: 'allocation', type: 'relationship', relationTo: 'lead-allocations' },
-    { name: 'subscription', type: 'relationship', relationTo: 'partner-subscriptions' },
-    { name: 'amount', type: 'number' },
-    { name: 'note', type: 'textarea' },
+    {
+      name: 'allocation',
+      type: 'relationship',
+      relationTo: 'lead-allocations',
+      label: 'Lead given',
+    },
+    {
+      name: 'subscription',
+      type: 'relationship',
+      relationTo: 'partner-subscriptions',
+      label: 'Order',
+    },
+    { name: 'amount', type: 'number', label: 'Amount (₹)' },
+    { name: 'note', type: 'textarea', label: 'Details' },
     { name: 'by', type: 'relationship', relationTo: 'users' },
-    { name: 'byName', type: 'text' },
+    { name: 'byName', type: 'text', label: 'By' },
   ],
 };

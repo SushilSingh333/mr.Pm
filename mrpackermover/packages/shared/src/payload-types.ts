@@ -122,8 +122,11 @@ export interface Config {
     partners: {
       files: 'partner-files';
       subscriptions: 'partner-subscriptions';
+      leadsGiven: 'lead-allocations';
+      tickets: 'partner-tickets';
       complaints: 'partner-complaints';
       referralsMade: 'partner-referrals';
+      history: 'partner-ledger';
     };
   };
   collectionsSelect: {
@@ -1682,7 +1685,7 @@ export interface LeadAllocation {
   contactCount?: number | null;
   lastContactAt?: string | null;
   /**
-   * Filled when the partner reports a problem with the lead.
+   * The partner reported a problem with this lead. Decide it here.
    */
   badLead?: {
     reason?: ('wrong-number' | 'duplicate' | 'fake' | 'never-asked' | 'already-moved' | 'wrong-details') | null;
@@ -1712,16 +1715,13 @@ export interface LeadAllocation {
    */
   revokeReason?: string | null;
   source?: ('rule' | 'admin' | 'free') | null;
-  /**
-   * Which rule sold it.
-   */
   ruleName?: string | null;
-  /**
-   * Why this partner was chosen.
-   */
   why?: string | null;
   givenBy?: (number | null) | User;
   deliveredAt?: string | null;
+  /**
+   * 1 = the first partner given this lead, 2 = the second.
+   */
   slot?: number | null;
   revokedAt?: string | null;
   revokedBy?: (number | null) | User;
@@ -1749,12 +1749,9 @@ export interface Partner {
   yearsInBusiness?: number | null;
   teamSize?: number | null;
   /**
-   * Cities they take moves from. Leads are matched on these.
+   * Decides which packages the app shows them. Their leads come from the cities of the packages they buy.
    */
   serviceCities?: (number | Location)[] | null;
-  /**
-   * Kinds of move they do.
-   */
   moveKinds?:
     | (
         | 'local-household'
@@ -1769,25 +1766,26 @@ export interface Partner {
   about?: string | null;
   gstNumber?: string | null;
   panNumber?: string | null;
-  /**
-   * Documents and files this partner uploaded.
-   */
   files?: {
     docs?: (number | PartnerFile)[];
     hasNextPage?: boolean;
     totalDocs?: number;
   };
-  /**
-   * Packages bought.
-   */
   subscriptions?: {
     docs?: (number | PartnerSubscription)[];
     hasNextPage?: boolean;
     totalDocs?: number;
   };
-  /**
-   * Customer complaints about this partner.
-   */
+  leadsGiven?: {
+    docs?: (number | LeadAllocation)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  tickets?: {
+    docs?: (number | PartnerTicket)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
   complaints?: {
     docs?: (number | PartnerComplaint)[];
     hasNextPage?: boolean;
@@ -1795,6 +1793,11 @@ export interface Partner {
   };
   referralsMade?: {
     docs?: (number | PartnerReferral)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  history?: {
+    docs?: (number | PartnerLedger)[];
     hasNextPage?: boolean;
     totalDocs?: number;
   };
@@ -1899,7 +1902,7 @@ export interface PartnerFile {
   focalY?: number | null;
 }
 /**
- * Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active.
+ * Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active (the partner must be Verified first). Sold one on the phone? Create an order: pick the partner and the package, set Status to Active, save.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "partner-subscriptions".
@@ -1908,9 +1911,17 @@ export interface PartnerSubscription {
   id: number;
   orderNumber?: string | null;
   partner: number | Partner;
+  /**
+   * Creating an order by hand? Pick the package: the rest fills itself.
+   */
   package?: (number | null) | LeadPackage;
-  packageName: string;
-  tier?: ('starter' | 'standard' | 'pro') | null;
+  /**
+   * Leads come from these. Empty = the partner’s own cities.
+   */
+  cities?: (number | Location)[] | null;
+  /**
+   * Empty = the partner’s own kinds of move.
+   */
   moveKinds?:
     | (
         | 'local-household'
@@ -1923,33 +1934,8 @@ export interface PartnerSubscription {
         | 'other'
       )[]
     | null;
-  cities?: (number | Location)[] | null;
-  leadCount: number;
-  validityDays: number;
-  maxPerDay?: number | null;
   /**
-   * We give at least this many a day while it runs (when enough leads come in). The partner cannot pause or lower their daily limit below it. Empty = no minimum.
-   */
-  dailyLeadMin?: number | null;
-  badLeadAllowancePct?: number | null;
-  /**
-   * ₹ before GST
-   */
-  price: number;
-  /**
-   * GST %
-   */
-  gstRate?: number | null;
-  /**
-   * ₹
-   */
-  gstAmount?: number | null;
-  /**
-   * ₹ to pay
-   */
-  total: number;
-  /**
-   * What the partner sent after paying.
+   * What the partner sent after paying (or what you took by phone).
    */
   payment?: {
     method?: ('upi' | 'bank-transfer' | 'cash' | 'other') | null;
@@ -1959,17 +1945,31 @@ export interface PartnerSubscription {
      */
     paidAmount?: number | null;
     /**
-     * Payment screenshot (click to open it full size).
+     * Click to open it full size.
      */
     proof?: (number | null) | PartnerFile;
     submittedAt?: string | null;
   };
+  packageName: string;
+  tier?: ('starter' | 'standard' | 'pro') | null;
+  leadCount: number;
+  validityDays: number;
+  maxPerDay?: number | null;
   /**
-   * Internal note (not shown to the partner).
+   * We give at least this many a day while it runs (when enough leads come in). The partner cannot pause or lower their daily limit below it. Empty = no minimum.
+   */
+  dailyLeadMin?: number | null;
+  badLeadAllowancePct?: number | null;
+  price: number;
+  gstRate?: number | null;
+  gstAmount?: number | null;
+  total: number;
+  /**
+   * Not shown to the partner.
    */
   staffNote?: string | null;
   /**
-   * Set to Active to approve the payment.
+   * Set to Active to approve the payment: the package starts now. Creating one for a partner who already paid? Pick Active.
    */
   status: 'awaiting-payment' | 'payment-submitted' | 'active' | 'exhausted' | 'expired' | 'rejected' | 'cancelled';
   /**
@@ -1986,9 +1986,6 @@ export interface PartnerSubscription {
    * Kept up to date automatically.
    */
   leadsDelivered?: number | null;
-  /**
-   * Bad leads returned.
-   */
   leadsCredited?: number | null;
   /**
    * Staff: add (or remove) leads by hand, e.g. goodwill.
@@ -2047,7 +2044,7 @@ export interface LeadPackage {
   price: number;
   gstRate: number;
   /**
-   * Ticked: the partner pays exactly the price (GST is inside it). Not ticked: GST is added on top.
+   * Usually leave this UNticked: GST is added on top (₹6,000 + 18% = ₹7,080 to pay). Tick only if the price you typed is the final amount with GST inside it. Partners always see the total with GST.
    */
   priceIncludesGst?: boolean | null;
   /**
@@ -2079,6 +2076,39 @@ export interface LeadPackage {
    * Lower shows first.
    */
   sortOrder?: number | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Support requests from partners. Reply by adding a message at the bottom.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-tickets".
+ */
+export interface PartnerTicket {
+  id: number;
+  partner: number | Partner;
+  category: 'package' | 'payment' | 'lead-quality' | 'app' | 'account' | 'documents' | 'other';
+  subject: string;
+  relatedSubscription?: (number | null) | PartnerSubscription;
+  relatedAllocation?: (number | null) | LeadAllocation;
+  /**
+   * The conversation, oldest first. To reply: Add Message, type it, Save. The partner gets a notification.
+   */
+  messages?:
+    | {
+        body: string;
+        from?: ('partner' | 'staff') | null;
+        authorName?: string | null;
+        at?: string | null;
+        attachment?: (number | null) | PartnerFile;
+        id?: string | null;
+      }[]
+    | null;
+  status: 'open' | 'in-progress' | 'waiting-on-partner' | 'resolved' | 'closed';
+  assignedTo?: (number | null) | User;
+  firstResponseAt?: string | null;
+  resolvedAt?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -2174,6 +2204,26 @@ export interface PartnerReferral {
   welcomeLeads?: number | null;
   qualifiedAt?: string | null;
   rewardedAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Every lead given, taken back or credited, and every payment. Cannot be edited.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "partner-ledger".
+ */
+export interface PartnerLedger {
+  id: number;
+  partner?: (number | null) | Partner;
+  event: string;
+  lead?: (number | null) | Lead;
+  allocation?: (number | null) | LeadAllocation;
+  subscription?: (number | null) | PartnerSubscription;
+  amount?: number | null;
+  note?: string | null;
+  by?: (number | null) | User;
+  byName?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -2348,39 +2398,6 @@ export interface OperatingBase {
   createdAt: string;
 }
 /**
- * Support requests from partners. Reply by adding a message at the bottom.
- *
- * This interface was referenced by `Config`'s JSON-Schema
- * via the `definition` "partner-tickets".
- */
-export interface PartnerTicket {
-  id: number;
-  partner: number | Partner;
-  category: 'package' | 'payment' | 'lead-quality' | 'app' | 'account' | 'documents' | 'other';
-  subject: string;
-  relatedSubscription?: (number | null) | PartnerSubscription;
-  relatedAllocation?: (number | null) | LeadAllocation;
-  /**
-   * The conversation. Add a row to reply.
-   */
-  messages?:
-    | {
-        body: string;
-        from?: ('partner' | 'staff') | null;
-        authorName?: string | null;
-        at?: string | null;
-        attachment?: (number | null) | PartnerFile;
-        id?: string | null;
-      }[]
-    | null;
-  status: 'open' | 'in-progress' | 'waiting-on-partner' | 'resolved' | 'closed';
-  assignedTo?: (number | null) | User;
-  firstResponseAt?: string | null;
-  resolvedAt?: string | null;
-  updatedAt: string;
-  createdAt: string;
-}
-/**
  * Sent by partners from the app. Tick "Reviewed" once read. The questions are set in Partner marketplace → App feedback.
  *
  * This interface was referenced by `Config`'s JSON-Schema
@@ -2439,7 +2456,7 @@ export interface PartnerLeadRequest {
   reply?: string | null;
   status: 'new' | 'in-touch' | 'done' | 'cancelled';
   /**
-   * For our team only.
+   * Not shown to the partner.
    */
   staffNote?: string | null;
   updatedAt: string;
@@ -2494,26 +2511,6 @@ export interface PartnerDevice {
   deviceName?: string | null;
   appVersion?: string | null;
   lastSeenAt?: string | null;
-  updatedAt: string;
-  createdAt: string;
-}
-/**
- * Every lead given, taken back or credited, and every payment. Cannot be edited.
- *
- * This interface was referenced by `Config`'s JSON-Schema
- * via the `definition` "partner-ledger".
- */
-export interface PartnerLedger {
-  id: number;
-  partner?: (number | null) | Partner;
-  event: string;
-  lead?: (number | null) | Lead;
-  allocation?: (number | null) | LeadAllocation;
-  subscription?: (number | null) | PartnerSubscription;
-  amount?: number | null;
-  note?: string | null;
-  by?: (number | null) | User;
-  byName?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -3660,8 +3657,11 @@ export interface PartnersSelect<T extends boolean = true> {
   panNumber?: T;
   files?: T;
   subscriptions?: T;
+  leadsGiven?: T;
+  tickets?: T;
   complaints?: T;
   referralsMade?: T;
+  history?: T;
   photo?: T;
   status?: T;
   rejectionReason?: T;
@@ -3747,19 +3747,8 @@ export interface PartnerSubscriptionsSelect<T extends boolean = true> {
   orderNumber?: T;
   partner?: T;
   package?: T;
-  packageName?: T;
-  tier?: T;
-  moveKinds?: T;
   cities?: T;
-  leadCount?: T;
-  validityDays?: T;
-  maxPerDay?: T;
-  dailyLeadMin?: T;
-  badLeadAllowancePct?: T;
-  price?: T;
-  gstRate?: T;
-  gstAmount?: T;
-  total?: T;
+  moveKinds?: T;
   payment?:
     | T
     | {
@@ -3769,6 +3758,17 @@ export interface PartnerSubscriptionsSelect<T extends boolean = true> {
         proof?: T;
         submittedAt?: T;
       };
+  packageName?: T;
+  tier?: T;
+  leadCount?: T;
+  validityDays?: T;
+  maxPerDay?: T;
+  dailyLeadMin?: T;
+  badLeadAllowancePct?: T;
+  price?: T;
+  gstRate?: T;
+  gstAmount?: T;
+  total?: T;
   staffNote?: T;
   status?: T;
   rejectionNote?: T;

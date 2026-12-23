@@ -27,7 +27,8 @@ export const PartnerFiles: CollectionConfig = {
   slug: 'partner-files',
   labels: { singular: 'Partner file', plural: 'Partner files' },
   admin: {
-    group: 'Partners',
+    // Not in the menu: opened from a partner's page (Documents / History tabs).
+    group: false,
     useAsTitle: 'filename',
     defaultColumns: ['filename', 'partner', 'kind', 'status', 'createdAt'],
     description:

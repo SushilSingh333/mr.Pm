@@ -8,6 +8,7 @@ import { ledger } from './ledger.js';
 import { alertStaff } from './staff-alerts.js';
 import { notifyPartner } from './notify.js';
 import { keepRuleCities, marketSettings, type KeepRule, type MarketSettings } from './settings.js';
+import { StaffError } from './staff-error.js';
 
 /**
  * The partner marketplace engine: which leads are sold, to whom, and the bookkeeping.
@@ -621,15 +622,16 @@ export const prepareManualAllocation: CollectionBeforeChangeHook = async ({
     depth: 0,
     overrideAccess: true,
   })) as unknown as Row;
-  if (!lead || !partner) throw new Error('Pick a lead and a partner.');
+  if (!lead || !partner) throw new StaffError('Pick a lead and a partner.');
   if (partner.status !== 'verified')
-    throw new Error(`${partner.businessName} is not verified (status: ${partner.status}).`);
+    throw new StaffError(`${partner.businessName} is not verified (status: ${partner.status}).`);
   const allocs = await activeAllocations(payload, lead.id as Id);
   if (allocs.some((x) => idOf(x.partner) === String(partner.id)))
-    throw new Error(`${partner.businessName} already has this lead.`);
+    throw new StaffError(`${partner.businessName} already has this lead.`);
   const taken = new Set(allocs.filter((x) => x.status === 'active').map((x) => Number(x.slot)));
   const slot = [1, 2].find((n) => !taken.has(n));
-  if (!slot) throw new Error('This lead is already with 2 partners. Take it back from one first.');
+  if (!slot)
+    throw new StaffError('This lead is already with 2 partners. Take it back from one first.');
   const free = Boolean(data.free);
   let subscriptionId = idOf(data.subscription);
   if (!free && !subscriptionId) {
@@ -643,14 +645,14 @@ export const prepareManualAllocation: CollectionBeforeChangeHook = async ({
     const cands = await candidatesFor(payload, fresh, new Set());
     const mine = cands.find((c) => c.partnerId === Number(partner.id));
     if (!mine) {
-      throw new Error(
+      throw new StaffError(
         `${partner.businessName} has no active package with leads left for this lead's city and kind of move. Tick "Free" to give it anyway.`,
       );
     }
     subscriptionId = String(mine.subscriptionId);
     data.why = `Given by staff. ${mine.why}`;
   }
-  data.subscription = free ? null : subscriptionId;
+  data.subscription = free ? null : Number(subscriptionId);
   data.source = free ? 'free' : 'admin';
   data.givenBy = req.user?.id ?? null;
   data.slot = slot;

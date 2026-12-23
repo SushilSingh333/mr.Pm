@@ -6,6 +6,9 @@ import { ledger } from '../ledger.js';
 import { notifyPartner } from '../notify.js';
 import { kickEngine } from '../engine.js';
 import { onPackageActivated } from '../referrals.js';
+import { liveCities } from '../cities.js';
+import { priceOf } from '../pricing.js';
+import { StaffError } from '../staff-error.js';
 
 /**
  * A package a partner bought: the order and, once paid, the subscription that pays for
@@ -25,10 +28,12 @@ const staff: Access = ({ req }) => isRole(req, 'admin', 'handler');
 
 const addDays = (iso: string, days: number) =>
   new Date(new Date(iso).getTime() + days * 86400000).toISOString();
+const idOf = (v: unknown) => Number(typeof v === 'object' && v ? (v as { id: unknown }).id : v);
+const asIds = (v: unknown) => ((v as unknown[]) ?? []).map(idOf).filter(Boolean);
 
 export const PartnerSubscriptions: CollectionConfig = {
   slug: 'partner-subscriptions',
-  labels: { singular: 'Partner order / package', plural: 'Partner orders & packages' },
+  labels: { singular: 'Partner order', plural: 'Partner orders' },
   admin: {
     group: 'Partners',
     useAsTitle: 'orderNumber',
@@ -42,7 +47,7 @@ export const PartnerSubscriptions: CollectionConfig = {
       'createdAt',
     ],
     description:
-      'Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active (the partner must be Verified first).',
+      'Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active (the partner must be Verified first). Sold one on the phone? Create an order: pick the partner and the package, set Status to Active, save.',
     hidden: ({ user }) => !['admin', 'handler'].includes(String((user as { role?: string })?.role)),
   },
   access: {
@@ -52,9 +57,72 @@ export const PartnerSubscriptions: CollectionConfig = {
     delete: ({ req }) => isRole(req, 'admin'),
   },
   hooks: {
+    beforeValidate: [
+      // An order staff create by hand (a package sold on the phone): picking the package
+      // fills in everything else, priced the way the app prices it. The cities and kinds of
+      // move left empty come from the partner's profile, within what the package covers.
+      async ({ data, operation, req }) => {
+        if (operation !== 'create' || !data?.package || data.packageName) return data;
+        const p = (await req.payload
+          .findByID({
+            collection: 'lead-packages',
+            id: idOf(data.package),
+            depth: 0,
+            overrideAccess: true,
+          })
+          .catch(() => null)) as Record<string, unknown> | null;
+        if (!p) return data;
+        Object.assign(data, {
+          packageName: p.name,
+          tier: p.tier ?? null,
+          leadCount: p.leadCount,
+          validityDays: p.validityDays,
+          maxPerDay: p.maxPerDay ?? null,
+          dailyLeadMin: p.dailyLeadMin || null,
+          badLeadAllowancePct: p.badLeadAllowancePct ?? 15,
+          ...priceOf(p),
+        });
+        const partner = data.partner
+          ? ((await req.payload
+              .findByID({
+                collection: 'partners',
+                id: idOf(data.partner),
+                depth: 0,
+                overrideAccess: true,
+              })
+              .catch(() => null)) as Record<string, unknown> | null)
+          : null;
+        if (!asIds(data.cities).length) {
+          const covered = asIds(p.cities).length
+            ? asIds(p.cities)
+            : (await liveCities(req.payload)).map((c) => c.id);
+          data.cities = asIds(partner?.serviceCities).filter((c) => covered.includes(c));
+          if (!data.cities.length && covered.length === 1) data.cities = covered;
+        }
+        if (!((data.moveKinds as unknown[]) ?? []).length) {
+          const covered = (p.moveKinds as string[]) ?? [];
+          const theirs = (partner?.moveKinds as string[]) ?? [];
+          data.moveKinds = covered.length ? theirs.filter((k) => covered.includes(k)) : theirs;
+          if (!data.moveKinds.length && covered.length === 1) data.moveKinds = covered;
+        }
+        return data;
+      },
+    ],
     beforeChange: [
       async ({ data, originalDoc, operation, req }) => {
         if (!data) return data;
+        if (operation === 'create') {
+          if (!((data.cities as unknown[]) ?? []).length) {
+            throw new StaffError(
+              'Pick the cities this package covers: the partner has none of them on their profile.',
+            );
+          }
+          if (!((data.moveKinds as unknown[]) ?? []).length) {
+            throw new StaffError(
+              'Pick the kinds of move this package covers: the partner has none of them on their profile.',
+            );
+          }
+        }
         if (operation === 'create' && !data.orderNumber) {
           const d = new Date();
           const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
@@ -62,11 +130,15 @@ export const PartnerSubscriptions: CollectionConfig = {
         }
         const before = originalDoc?.status;
         const after = data.status;
-        if (operation === 'update' && after && after !== before) {
-          // Approving: only an order waiting for payment can become active.
+        if (after && (operation === 'create' || after !== before)) {
+          // Approving: only an order waiting for payment can become active. Staff may also
+          // create an order as Active straight away (paid on the phone or in cash).
           if (after === 'active' && before !== 'active') {
-            if (!['payment-submitted', 'awaiting-payment', 'rejected'].includes(String(before))) {
-              throw new Error(`An order that is "${before}" cannot be made active.`);
+            if (
+              operation === 'update' &&
+              !['payment-submitted', 'awaiting-payment', 'rejected'].includes(String(before))
+            ) {
+              throw new StaffError(`An order that is "${before}" cannot be made active.`);
             }
             // The package's days start now, and only verified partners receive leads: verify
             // first, so no paid day goes by without leads.
@@ -80,7 +152,7 @@ export const PartnerSubscriptions: CollectionConfig = {
               })
               .catch(() => null)) as { status?: string; businessName?: string } | null;
             if (partner?.status !== 'verified') {
-              throw new Error(
+              throw new StaffError(
                 `${partner?.businessName ?? 'This partner'} is not verified yet. Check their documents and set them to Verified (Partners), then approve the payment, so their package days do not run while they cannot get leads.`,
               );
             }
@@ -96,7 +168,9 @@ export const PartnerSubscriptions: CollectionConfig = {
             data.rejectionNote = null;
           }
           if (after === 'rejected' && !(data.rejectionNote ?? '').trim()) {
-            throw new Error('Write a short reason in "Rejection note": the partner will see it.');
+            throw new StaffError(
+              'Write a short reason in "Rejection note": the partner will see it.',
+            );
           }
         }
         return data;
@@ -104,7 +178,9 @@ export const PartnerSubscriptions: CollectionConfig = {
     ],
     afterChange: [
       ({ doc, previousDoc, operation, req }) => {
-        if (operation !== 'update' || doc.status === previousDoc?.status) return doc;
+        const createdActive = operation === 'create' && doc.status === 'active';
+        if (!createdActive && (operation !== 'update' || doc.status === previousDoc?.status))
+          return doc;
         const payload = req.payload;
         const partnerId = typeof doc.partner === 'object' ? doc.partner?.id : doc.partner;
         const by = req.user
@@ -178,7 +254,13 @@ export const PartnerSubscriptions: CollectionConfig = {
     ],
   },
   fields: [
-    { name: 'orderNumber', type: 'text', unique: true, index: true, admin: { readOnly: true } },
+    {
+      name: 'orderNumber',
+      type: 'text',
+      unique: true,
+      index: true,
+      admin: { readOnly: true, condition: (data) => Boolean(data?.id) },
+    },
     {
       type: 'row',
       fields: [
@@ -194,18 +276,107 @@ export const PartnerSubscriptions: CollectionConfig = {
           name: 'package',
           type: 'relationship',
           relationTo: 'lead-packages',
-          admin: { width: '50%' },
+          admin: {
+            width: '50%',
+            description: 'Creating an order by hand? Pick the package: the rest fills itself.',
+            condition: (data) => !data?.id || Boolean(data?.package),
+          },
+        },
+      ],
+    },
+    {
+      type: 'row',
+      fields: [
+        {
+          name: 'cities',
+          type: 'relationship',
+          relationTo: 'locations',
+          hasMany: true,
+          filterOptions: { type: { equals: 'city' } },
+          admin: {
+            width: '50%',
+            description: 'Leads come from these. Empty = the partner’s own cities.',
+          },
+        },
+        {
+          name: 'moveKinds',
+          type: 'select',
+          hasMany: true,
+          label: 'Kinds of move',
+          options: options(MOVE_KINDS),
+          admin: { width: '50%', description: 'Empty = the partner’s own kinds of move.' },
+        },
+      ],
+    },
+    {
+      name: 'payment',
+      type: 'group',
+      label: 'Payment',
+      admin: { description: 'What the partner sent after paying (or what you took by phone).' },
+      fields: [
+        {
+          type: 'row',
+          fields: [
+            {
+              name: 'method',
+              type: 'select',
+              label: 'Paid by',
+              options: [
+                { label: 'UPI', value: 'upi' },
+                { label: 'Bank transfer', value: 'bank-transfer' },
+                { label: 'Cash', value: 'cash' },
+                { label: 'Other', value: 'other' },
+              ],
+              admin: { width: '33%' },
+            },
+            { name: 'utr', type: 'text', label: 'UTR / reference', admin: { width: '33%' } },
+            {
+              name: 'paidAmount',
+              type: 'number',
+              label: 'Amount paid (₹)',
+              admin: { width: '33%', description: '₹ the partner says they paid' },
+            },
+          ],
+        },
+        {
+          name: 'proof',
+          type: 'upload',
+          relationTo: 'partner-files',
+          label: 'Screenshot',
+          admin: { description: 'Click to open it full size.' },
+        },
+        {
+          name: 'submittedAt',
+          type: 'date',
+          label: 'Sent at',
+          admin: {
+            readOnly: true,
+            date: { pickerAppearance: 'dayAndTime' },
+            condition: (data) => Boolean(data?.payment?.submittedAt),
+          },
         },
       ],
     },
     {
       type: 'collapsible',
       label: 'Package, as bought',
+      admin: {
+        initCollapsed: true,
+        description: 'Copied from the package when the order was placed.',
+        // Creating with a package picked: these are filled from it on save.
+        condition: (data) => Boolean(data?.id) || !data?.package,
+      },
       fields: [
         {
           type: 'row',
           fields: [
-            { name: 'packageName', type: 'text', required: true, admin: { width: '50%' } },
+            {
+              name: 'packageName',
+              type: 'text',
+              label: 'Package',
+              required: true,
+              admin: { width: '50%' },
+            },
             {
               name: 'tier',
               type: 'select',
@@ -214,15 +385,21 @@ export const PartnerSubscriptions: CollectionConfig = {
             },
           ],
         },
-        { name: 'moveKinds', type: 'select', hasMany: true, options: options(MOVE_KINDS) },
-        { name: 'cities', type: 'relationship', relationTo: 'locations', hasMany: true },
         {
           type: 'row',
           fields: [
-            { name: 'leadCount', type: 'number', required: true, min: 0, admin: { width: '25%' } },
+            {
+              name: 'leadCount',
+              type: 'number',
+              label: 'Leads',
+              required: true,
+              min: 0,
+              admin: { width: '25%' },
+            },
             {
               name: 'validityDays',
               type: 'number',
+              label: 'Valid for (days)',
               required: true,
               min: 1,
               admin: { width: '25%' },
@@ -255,6 +432,7 @@ export const PartnerSubscriptions: CollectionConfig = {
             {
               name: 'badLeadAllowancePct',
               type: 'number',
+              label: 'Bad leads we credit (%)',
               defaultValue: 15,
               admin: { width: '25%' },
             },
@@ -266,77 +444,42 @@ export const PartnerSubscriptions: CollectionConfig = {
             {
               name: 'price',
               type: 'number',
+              label: 'Price (₹, before GST)',
               required: true,
               min: 0,
-              admin: { width: '25%', description: '₹ before GST' },
+              admin: { width: '25%' },
             },
             {
               name: 'gstRate',
               type: 'number',
+              label: 'GST %',
               min: 0,
-              admin: { width: '25%', description: 'GST %' },
+              admin: { width: '25%' },
             },
             {
               name: 'gstAmount',
               type: 'number',
+              label: 'GST (₹)',
               min: 0,
-              admin: { width: '25%', description: '₹' },
+              admin: { width: '25%' },
             },
             {
               name: 'total',
               type: 'number',
+              label: 'To pay (₹)',
               required: true,
               min: 0,
-              admin: { width: '25%', description: '₹ to pay' },
+              admin: { width: '25%' },
             },
           ],
-        },
-      ],
-    },
-    {
-      name: 'payment',
-      type: 'group',
-      admin: { description: 'What the partner sent after paying.' },
-      fields: [
-        {
-          type: 'row',
-          fields: [
-            {
-              name: 'method',
-              type: 'select',
-              options: [
-                { label: 'UPI', value: 'upi' },
-                { label: 'Bank transfer', value: 'bank-transfer' },
-                { label: 'Cash', value: 'cash' },
-                { label: 'Other', value: 'other' },
-              ],
-              admin: { width: '33%' },
-            },
-            { name: 'utr', type: 'text', label: 'UTR / reference', admin: { width: '33%' } },
-            {
-              name: 'paidAmount',
-              type: 'number',
-              admin: { width: '33%', description: '₹ the partner says they paid' },
-            },
-          ],
-        },
-        {
-          name: 'proof',
-          type: 'upload',
-          relationTo: 'partner-files',
-          admin: { description: 'Payment screenshot (click to open it full size).' },
-        },
-        {
-          name: 'submittedAt',
-          type: 'date',
-          admin: { readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
         },
       ],
     },
     {
       name: 'staffNote',
       type: 'textarea',
-      admin: { description: 'Internal note (not shown to the partner).' },
+      label: 'Note for our team',
+      admin: { description: 'Not shown to the partner.' },
     },
     // ── Sidebar ──
     {
@@ -346,7 +489,11 @@ export const PartnerSubscriptions: CollectionConfig = {
       defaultValue: 'awaiting-payment',
       index: true,
       options: options(ORDER_STATUS),
-      admin: { position: 'sidebar', description: 'Set to Active to approve the payment.' },
+      admin: {
+        position: 'sidebar',
+        description:
+          'Set to Active to approve the payment: the package starts now. Creating one for a partner who already paid? Pick Active.',
+      },
     },
     {
       name: 'rejectionNote',
@@ -360,15 +507,23 @@ export const PartnerSubscriptions: CollectionConfig = {
     {
       name: 'startsAt',
       type: 'date',
+      label: 'Started',
       index: true,
-      admin: { position: 'sidebar', readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        date: { pickerAppearance: 'dayAndTime' },
+        condition: (data) => Boolean(data?.startsAt),
+      },
     },
     {
       name: 'endsAt',
       type: 'date',
+      label: 'Ends',
       index: true,
       admin: {
         position: 'sidebar',
+        condition: (data) => Boolean(data?.startsAt),
         date: { pickerAppearance: 'dayAndTime' },
         description: 'Staff may extend it.',
       },
@@ -376,27 +531,37 @@ export const PartnerSubscriptions: CollectionConfig = {
     {
       name: 'leadsTotal',
       type: 'number',
+      label: 'Leads in the package',
       defaultValue: 0,
-      admin: { position: 'sidebar', readOnly: true },
+      admin: { position: 'sidebar', readOnly: true, condition: (data) => Boolean(data?.startsAt) },
     },
     {
       name: 'leadsDelivered',
       type: 'number',
+      label: 'Leads given',
       defaultValue: 0,
-      admin: { position: 'sidebar', readOnly: true, description: 'Kept up to date automatically.' },
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        description: 'Kept up to date automatically.',
+        condition: (data) => Boolean(data?.startsAt),
+      },
     },
     {
       name: 'leadsCredited',
       type: 'number',
+      label: 'Bad leads credited back',
       defaultValue: 0,
-      admin: { position: 'sidebar', readOnly: true, description: 'Bad leads returned.' },
+      admin: { position: 'sidebar', readOnly: true, condition: (data) => Boolean(data?.startsAt) },
     },
     {
       name: 'extraLeads',
       type: 'number',
+      label: 'Extra leads',
       defaultValue: 0,
       admin: {
         position: 'sidebar',
+        condition: (data) => Boolean(data?.id),
         description: 'Staff: add (or remove) leads by hand, e.g. goodwill.',
       },
     },
@@ -404,9 +569,21 @@ export const PartnerSubscriptions: CollectionConfig = {
       name: 'approvedBy',
       type: 'relationship',
       relationTo: 'users',
-      admin: { position: 'sidebar', readOnly: true },
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.approvedBy),
+      },
     },
-    { name: 'approvedAt', type: 'date', admin: { position: 'sidebar', readOnly: true } },
+    {
+      name: 'approvedAt',
+      type: 'date',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.approvedAt),
+      },
+    },
     {
       name: 'reminded',
       type: 'select',

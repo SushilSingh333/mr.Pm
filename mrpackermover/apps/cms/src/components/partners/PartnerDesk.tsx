@@ -75,6 +75,25 @@ export async function PartnerDesk({
       <header className="pd-head">
         <h1>Partner desk</h1>
         <p>What partners are waiting on, and where they want leads.</p>
+        {/* The two things staff do by hand: sell a package on the phone, give a lead. */}
+        <div className="pd-actions">
+          <Link
+            href="/admin/collections/partner-subscriptions/create"
+            prefetch={false}
+            className="pd-btn is-outline"
+          >
+            <MIcon name="sell" size={18} />
+            Sell a package
+          </Link>
+          <Link
+            href="/admin/collections/lead-allocations/create"
+            prefetch={false}
+            className="pd-btn is-outline"
+          >
+            <MIcon name="inbox" size={18} />
+            Give a lead
+          </Link>
+        </div>
       </header>
 
       {setup.some((x) => !x.done) && (
@@ -87,7 +106,7 @@ export async function PartnerDesk({
           </h2>
           <p className="pd-sub">
             {setup.some((x) => x.required && !x.done)
-              ? 'Partners cannot buy a package until the required items are done.'
+              ? 'Partners cannot buy a package in the app until the required items are done. Until then, sell one by hand: Sell a package, above.'
               : 'Partners can buy. These make the app complete.'}
           </p>
           <ul className="pd-todos">
@@ -427,6 +446,11 @@ const CSS = `
 .pd-btn:hover { box-shadow: 0 1px 2px var(--mpm-shadow), 0 1px 3px 1px var(--mpm-shadow); }
 html[data-theme="dark"] .pd-btn { color: #062E6F; }
 .pd-btn:focus-visible { outline: 2px solid var(--mpm-v-400); outline-offset: 2px; }
+.pd-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: -8px 0 20px; }
+.pd-btn.is-outline { background: transparent; color: var(--mpm-v-500); border: 1px solid var(--mpm-line);
+  margin-top: 0; padding: 0 20px 0 16px; }
+.pd-btn.is-outline:hover { background: var(--mpm-hover); box-shadow: none; }
+html[data-theme="dark"] .pd-btn.is-outline { color: var(--mpm-v-400); }
 
 @media (max-width: 640px) {
   .pd-card { padding: 16px; border-radius: 12px; }

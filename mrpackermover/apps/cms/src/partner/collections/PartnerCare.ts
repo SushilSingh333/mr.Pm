@@ -12,6 +12,7 @@ import {
 } from '../constants.js';
 import { ledger } from '../ledger.js';
 import { notifyPartner } from '../notify.js';
+import { StaffError } from '../staff-error.js';
 
 /**
  * Looking after partners: customer complaints about a partner, the partner's feedback on
@@ -69,7 +70,9 @@ export const PartnerComplaints: CollectionConfig = {
             })
             .catch(() => null)) as Record<string, unknown> | null;
           if (!a || idOf(a.partner) !== partner) {
-            throw new Error('That lead was not given to this partner. Pick one of their leads.');
+            throw new StaffError(
+              'That lead was not given to this partner. Pick one of their leads.',
+            );
           }
           const lead = (a.lead ?? {}) as { name?: string; phone?: string };
           if (!data.customerName) data.customerName = lead.name ?? null;
@@ -98,7 +101,7 @@ export const PartnerComplaints: CollectionConfig = {
           !COMPLAINT_CLOSED.includes(String(originalDoc?.status));
         if (closing) {
           if (!String(data.resolution ?? originalDoc?.resolution ?? '').trim()) {
-            throw new Error('Write the outcome in "Outcome": the partner will see it.');
+            throw new StaffError('Write the outcome in "Outcome": the partner will see it.');
           }
           data.resolvedAt = new Date().toISOString();
           data.resolvedBy = req.user?.id ?? null;
@@ -210,10 +213,11 @@ export const PartnerComplaints: CollectionConfig = {
     {
       type: 'row',
       fields: [
-        { name: 'customerName', type: 'text', admin: { width: '50%' } },
+        { name: 'customerName', type: 'text', label: 'Customer name', admin: { width: '50%' } },
         {
           name: 'customerPhone',
           type: 'text',
+          label: 'Customer phone',
           admin: { width: '50%', description: 'For our team only.' },
         },
       ],
@@ -260,6 +264,8 @@ export const PartnerComplaints: CollectionConfig = {
       label: 'Replies',
       labels: { singular: 'Reply', plural: 'Replies' },
       admin: {
+        // After saving: the partner answers in the app.
+        condition: (data) => Boolean(data?.id),
         description:
           'The partner’s replies appear here. Add a row to ask them something or tell them more (they get a notification).',
       },
@@ -300,6 +306,7 @@ export const PartnerComplaints: CollectionConfig = {
       label: 'Outcome',
       maxLength: 2000,
       admin: {
+        condition: (data) => Boolean(data?.id),
         description:
           'What was decided (refund agreed, customer satisfied, not the partner’s fault...). Needed to close; shown to the partner.',
       },
@@ -307,6 +314,7 @@ export const PartnerComplaints: CollectionConfig = {
     {
       name: 'internalNote',
       type: 'textarea',
+      label: 'Note for our team',
       admin: { description: 'For our team only. Never shown to the partner.' },
     },
     // ── Sidebar ──
@@ -325,6 +333,7 @@ export const PartnerComplaints: CollectionConfig = {
     {
       name: 'replyBy',
       type: 'date',
+      label: 'Partner replies by',
       admin: {
         position: 'sidebar',
         date: { pickerAppearance: 'dayAndTime' },
@@ -336,23 +345,41 @@ export const PartnerComplaints: CollectionConfig = {
       type: 'relationship',
       relationTo: 'users',
       filterOptions: { role: { in: ['admin', 'handler', 'sales'] } },
+      label: 'Followed up by',
       admin: { position: 'sidebar', description: 'Who on our team follows it up.' },
     },
     {
       name: 'partnerRepliedAt',
       type: 'date',
-      admin: { position: 'sidebar', readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+      label: 'Partner replied',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        date: { pickerAppearance: 'dayAndTime' },
+        condition: (data) => Boolean(data?.partnerRepliedAt),
+      },
     },
     {
       name: 'resolvedAt',
       type: 'date',
-      admin: { position: 'sidebar', readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+      label: 'Closed',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        date: { pickerAppearance: 'dayAndTime' },
+        condition: (data) => Boolean(data?.resolvedAt),
+      },
     },
     {
       name: 'resolvedBy',
       type: 'relationship',
       relationTo: 'users',
-      admin: { position: 'sidebar', readOnly: true },
+      label: 'Closed by',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.resolvedBy),
+      },
     },
   ],
 };
@@ -371,7 +398,8 @@ export const PartnerFeedback: CollectionConfig = {
   },
   access: { read: staff, create: nobody, update: staff, delete: adminOnly },
   fields: [
-    { name: 'title', type: 'text', admin: { readOnly: true } },
+    // The page heading already shows it; kept for the list and search.
+    { name: 'title', type: 'text', admin: { readOnly: true, condition: () => false } },
     {
       type: 'row',
       fields: [
@@ -452,18 +480,19 @@ export const PartnerReferrals: CollectionConfig = {
         const after = String(data.status ?? before);
         if (after === before) return data;
         if (before === 'rewarded') {
-          throw new Error(
+          throw new StaffError(
             'Already rewarded. To take the leads back, lower "Extra leads" on that package.',
           );
         }
         // Staff only stop a reward, or undo that; rewards themselves are automatic.
         if (after === 'rejected' || (before === 'rejected' && after === 'joined')) return data;
-        throw new Error('Rewards are given automatically. You can only set "Not rewarded".');
+        throw new StaffError('Rewards are given automatically. You can only set "Not rewarded".');
       },
     ],
   },
   fields: [
-    { name: 'title', type: 'text', admin: { readOnly: true } },
+    // The page heading already shows it; kept for the list and search.
+    { name: 'title', type: 'text', admin: { readOnly: true, condition: () => false } },
     {
       type: 'row',
       fields: [
@@ -524,8 +553,26 @@ export const PartnerReferrals: CollectionConfig = {
       label: 'Welcome leads for the new mover',
       admin: { position: 'sidebar', readOnly: true },
     },
-    { name: 'qualifiedAt', type: 'date', admin: { position: 'sidebar', readOnly: true } },
-    { name: 'rewardedAt', type: 'date', admin: { position: 'sidebar', readOnly: true } },
+    {
+      name: 'qualifiedAt',
+      type: 'date',
+      label: 'Qualified',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.qualifiedAt),
+      },
+    },
+    {
+      name: 'rewardedAt',
+      type: 'date',
+      label: 'Rewarded',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.rewardedAt),
+      },
+    },
   ],
 };
 
@@ -566,7 +613,8 @@ export const PartnerLeadRequests: CollectionConfig = {
     ],
   },
   fields: [
-    { name: 'title', type: 'text', admin: { readOnly: true } },
+    // The page heading already shows it; kept for the list and search.
+    { name: 'title', type: 'text', admin: { readOnly: true, condition: () => false } },
     {
       type: 'row',
       fields: [
@@ -595,6 +643,7 @@ export const PartnerLeadRequests: CollectionConfig = {
     {
       name: 'moveKinds',
       type: 'select',
+      label: 'Kinds of move',
       hasMany: true,
       options: options(MOVE_KINDS.filter((k) => k.value !== 'other')),
       admin: { readOnly: true },
@@ -619,7 +668,8 @@ export const PartnerLeadRequests: CollectionConfig = {
     {
       name: 'staffNote',
       type: 'textarea',
-      admin: { position: 'sidebar', description: 'For our team only.' },
+      label: 'Note for our team',
+      admin: { position: 'sidebar', description: 'Not shown to the partner.' },
     },
   ],
 };

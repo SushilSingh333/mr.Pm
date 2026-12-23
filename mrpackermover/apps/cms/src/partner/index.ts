@@ -1,4 +1,4 @@
-import type { Endpoint } from 'payload';
+import type { CollectionConfig, Endpoint, Field } from 'payload';
 import { accountEndpoints } from './api/account.js';
 import { commerceEndpoints } from './api/commerce.js';
 import { leadEndpoints } from './api/leads.js';
@@ -28,6 +28,25 @@ import { PartnerMarketplace } from './PartnerMarketplace.js';
  * movers through the partner app. Design: docs/partner-marketplace-plan.md. App API guide:
  * docs/partner-api.md. Kept in its own folder so the website and CRM code are untouched.
  */
+/**
+ * Staff pick existing records in partner forms. A "+" beside a picker made a new partner,
+ * city or lead from inside an order or ticket - never what anyone wanted - so it is off on
+ * every relationship and upload field here.
+ */
+function pickOnly(collection: CollectionConfig): CollectionConfig {
+  const walk = (fields: Field[]) => {
+    for (const f of fields) {
+      if (f.type === 'relationship' || f.type === 'upload') {
+        f.admin = { allowCreate: false, ...f.admin };
+      }
+      if ('fields' in f) walk(f.fields);
+      if (f.type === 'tabs') for (const t of f.tabs) walk(t.fields);
+    }
+  };
+  walk(collection.fields);
+  return collection;
+}
+
 export const partnerCollections = [
   Partners,
   PartnerFiles,
@@ -42,7 +61,7 @@ export const partnerCollections = [
   PartnerNotifications,
   PartnerDevices,
   PartnerLedger,
-];
+].map(pickOnly);
 
 export const partnerGlobals = [PartnerMarketplace];
 

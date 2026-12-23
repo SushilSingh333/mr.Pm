@@ -91,6 +91,7 @@ export const LeadAllocations: CollectionConfig = {
           admin: {
             width: '50%',
             description: 'Give it free (goodwill, trial): not taken from a package.',
+            condition: (data) => !data?.id,
           },
         },
       ],
@@ -99,6 +100,8 @@ export const LeadAllocations: CollectionConfig = {
     {
       type: 'collapsible',
       label: "Partner's progress",
+      // Filled by the partner in the app once they have the lead.
+      admin: { condition: (data) => Boolean(data?.id) },
       fields: [
         {
           type: 'row',
@@ -159,7 +162,10 @@ export const LeadAllocations: CollectionConfig = {
       name: 'badLead',
       type: 'group',
       label: 'Bad-lead report',
-      admin: { description: 'Filled when the partner reports a problem with the lead.' },
+      admin: {
+        description: 'The partner reported a problem with this lead. Decide it here.',
+        condition: (data) => Boolean(data?.badLead?.reportedAt || data?.badLead?.reason),
+      },
       fields: [
         {
           type: 'row',
@@ -229,44 +235,70 @@ export const LeadAllocations: CollectionConfig = {
     {
       name: 'source',
       type: 'select',
+      label: 'How it was given',
       options: options(ALLOCATION_SOURCES),
-      admin: { position: 'sidebar', readOnly: true },
+      admin: { position: 'sidebar', readOnly: true, condition: (data) => Boolean(data?.id) },
     },
     {
       name: 'ruleName',
       type: 'text',
-      admin: { position: 'sidebar', readOnly: true, description: 'Which rule sold it.' },
+      label: 'Sharing rule',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.ruleName),
+      },
     },
     {
       name: 'why',
       type: 'textarea',
-      admin: { position: 'sidebar', readOnly: true, description: 'Why this partner was chosen.' },
+      label: 'Why this partner',
+      admin: { position: 'sidebar', readOnly: true, condition: (data) => Boolean(data?.why) },
     },
     {
       name: 'givenBy',
       type: 'relationship',
       relationTo: 'users',
-      admin: { position: 'sidebar', readOnly: true },
+      label: 'Given by',
+      admin: { position: 'sidebar', readOnly: true, condition: (data) => Boolean(data?.givenBy) },
     },
     {
       name: 'deliveredAt',
       type: 'date',
+      label: 'Given at',
       index: true,
-      admin: { position: 'sidebar', readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        date: { pickerAppearance: 'dayAndTime' },
+        condition: (data) => Boolean(data?.id),
+      },
     },
     {
       name: 'slot',
       type: 'number',
+      label: 'Partner no.',
       min: 1,
       max: 2,
-      admin: { position: 'sidebar', readOnly: true },
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        description: '1 = the first partner given this lead, 2 = the second.',
+        condition: (data) => Boolean(data?.id),
+      },
     },
-    { name: 'revokedAt', type: 'date', admin: { position: 'sidebar', readOnly: true } },
+    {
+      name: 'revokedAt',
+      type: 'date',
+      label: 'Taken back at',
+      admin: { position: 'sidebar', readOnly: true, condition: (data) => Boolean(data?.revokedAt) },
+    },
     {
       name: 'revokedBy',
       type: 'relationship',
       relationTo: 'users',
-      admin: { position: 'sidebar', readOnly: true },
+      label: 'Taken back by',
+      admin: { position: 'sidebar', readOnly: true, condition: (data) => Boolean(data?.revokedBy) },
     },
     { name: 'customerPhone', type: 'text', index: true, admin: { hidden: true } },
   ],

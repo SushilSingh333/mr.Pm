@@ -5,6 +5,7 @@ import { placeIndex } from '../../lib/lead-classify.js';
 import { liveCities } from '../cities.js';
 import { marketSettings, paymentsReady } from '../settings.js';
 import { ledger } from '../ledger.js';
+import { priceOf } from '../pricing.js';
 import { saveUpload } from './account.js';
 import {
   BASE,
@@ -28,23 +29,6 @@ import { adminUrl, alertStaff } from '../staff-alerts.js';
 
 type Row = Record<string, unknown>;
 const rupees = (n: number) => Math.round(n);
-
-/** Price, GST and total for a package: the price is typed before GST, or including it. */
-export function priceOf(p: Row): {
-  price: number;
-  gstRate: number;
-  gstAmount: number;
-  total: number;
-} {
-  const entered = Number(p.price ?? 0);
-  const gstRate = Number(p.gstRate ?? 0);
-  if (p.priceIncludesGst) {
-    const price = rupees((entered * 100) / (100 + gstRate));
-    return { price, gstRate, gstAmount: entered - price, total: entered };
-  }
-  const gstAmount = rupees((entered * gstRate) / 100);
-  return { price: entered, gstRate, gstAmount, total: entered + gstAmount };
-}
 
 const KINDS = MOVE_KINDS.filter((k) => k.value !== 'other').map((k) => k.value as string);
 
@@ -70,8 +54,8 @@ async function packageOut(req: PayloadRequest, p: Row) {
     validityDays: Number(p.validityDays ?? 0),
     ...money,
     priceIncludesGst: Boolean(p.priceIncludesGst),
-    // Per lead, on the price as typed (e.g. ₹6,000 / 60 leads = ₹100).
-    pricePerLead: leads ? rupees(Number(p.price ?? 0) / leads) : null,
+    // Per lead, on what the partner pays, GST included (₹7,080 / 60 leads = ₹118).
+    pricePerLead: leads ? rupees(money.total / leads) : null,
     maxPerDay: (p.maxPerDay as number) ?? null,
     dailyLeadMin: (p.dailyLeadMin as number) || null,
     badLeadAllowancePct: Number(p.badLeadAllowancePct ?? 0),
@@ -219,9 +203,14 @@ const createOrder: Endpoint = {
     // No way to pay yet (Payment details empty): say so instead of an order nobody can pay.
     const settings = await marketSettings(req.payload);
     if (!paymentsReady(settings)) {
+      // The same number the Help screen shows: the partner support phone, else the company's.
+      const org = (await req.payload
+        .findGlobal({ slug: 'org-profile' as never, depth: 0, overrideAccess: true })
+        .catch(() => ({}))) as { phone?: string };
+      const phone = settings.supportPhone || org.phone || '';
       return fail(
         'payments-not-ready',
-        `Buying packages in the app opens soon.${settings.supportPhone ? ` Please call us on ${settings.supportPhone} to buy one now.` : ' Please contact support to buy one now.'}`,
+        `Buying packages in the app opens soon.${phone ? ` Please call us on ${phone} to buy one now.` : ' Please contact support to buy one now.'}`,
       );
     }
 

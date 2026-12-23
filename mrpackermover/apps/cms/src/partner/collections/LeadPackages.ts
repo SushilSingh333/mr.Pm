@@ -135,10 +135,10 @@ export const LeadPackages: CollectionConfig = {
       name: 'priceIncludesGst',
       type: 'checkbox',
       defaultValue: false,
-      label: 'Price includes GST',
+      label: 'The price above already includes GST',
       admin: {
         description:
-          'Ticked: the partner pays exactly the price (GST is inside it). Not ticked: GST is added on top.',
+          'Usually leave this UNticked: GST is added on top (₹6,000 + 18% = ₹7,080 to pay). Tick only if the price you typed is the final amount with GST inside it. Partners always see the total with GST.',
       },
     },
     {

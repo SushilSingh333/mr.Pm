@@ -29,6 +29,13 @@ const SECRET_FIELDS = [
   'failedLogins',
   'lockedUntil',
   'passwordChangedAt',
+  // Email verification: set only by the partner typing the code we emailed (email-codes.ts).
+  'emailVerifiedAt',
+  'emailCodeHash',
+  'emailCodePurpose',
+  'emailCodeExpiresAt',
+  'emailCodeTries',
+  'emailCodeSentAt',
 ];
 
 export const Partners: CollectionConfig = {
@@ -106,6 +113,22 @@ export const Partners: CollectionConfig = {
             if (operation === 'create') delete data[key];
             else if (originalDoc) data[key] = originalDoc[key];
           }
+        }
+        // One spelling of an email: trimmed and lower case. A new address is not verified.
+        if (typeof data.email === 'string') data.email = data.email.trim().toLowerCase() || null;
+        if (
+          operation === 'update' &&
+          'email' in data &&
+          (data.email ?? null) !==
+            (String(originalDoc?.email ?? '')
+              .trim()
+              .toLowerCase() || null)
+        ) {
+          // ...and a code sent to the old address can no longer be used.
+          data.emailVerifiedAt = null;
+          data.emailCodeHash = null;
+          data.emailCodeExpiresAt = null;
+          data.emailCodeSentAt = null;
         }
         if (operation === 'create' && !data.referralCode) data.referralCode = newReferralCode();
         if (operation === 'update' && originalDoc?.referralCode) {
@@ -384,6 +407,18 @@ export const Partners: CollectionConfig = {
       admin: { position: 'sidebar', description: 'Only Verified partners receive leads.' },
     },
     {
+      name: 'emailVerifiedAt',
+      type: 'date',
+      label: 'Email verified',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        date: { pickerAppearance: 'dayAndTime' },
+        description:
+          'Set when the partner types the code we emailed. Empty = not verified (they cannot reset their password by email). Changing the email clears it.',
+      },
+    },
+    {
       name: 'rejectionReason',
       type: 'textarea',
       admin: {
@@ -492,5 +527,17 @@ export const Partners: CollectionConfig = {
     },
     { name: 'lockedUntil', type: 'date', access: { read: never }, admin: { hidden: true } },
     { name: 'passwordChangedAt', type: 'date', access: { read: never }, admin: { hidden: true } },
+    // The code we emailed (verify the address, or reset a password): only its hash.
+    { name: 'emailCodeHash', type: 'text', access: { read: never }, admin: { hidden: true } },
+    { name: 'emailCodePurpose', type: 'text', access: { read: never }, admin: { hidden: true } },
+    { name: 'emailCodeExpiresAt', type: 'date', access: { read: never }, admin: { hidden: true } },
+    {
+      name: 'emailCodeTries',
+      type: 'number',
+      defaultValue: 0,
+      access: { read: never },
+      admin: { hidden: true },
+    },
+    { name: 'emailCodeSentAt', type: 'date', access: { read: never }, admin: { hidden: true } },
   ],
 };

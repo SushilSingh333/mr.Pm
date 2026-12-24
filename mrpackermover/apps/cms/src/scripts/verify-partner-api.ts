@@ -47,6 +47,25 @@ const check = (label: string, ok: boolean, detail = ''): void => {
   console.info(`  ${ok ? 'PASS' : 'FAIL'}  ${label}${detail ? ` - ${detail}` : ''}`);
 };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Emails the test server wrote instead of sending (start it with EMAIL_PROVIDER=outbox and
+ * EMAIL_OUTBOX_DIR; give this script the same EMAIL_OUTBOX_DIR). Newest first.
+ */
+const OUTBOX = process.env.EMAIL_OUTBOX_DIR ?? '';
+function mailsTo(to: string): { subject: string; text: string; at: string }[] {
+  if (!OUTBOX || !fs.existsSync(OUTBOX)) return [];
+  return fs
+    .readdirSync(OUTBOX)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => JSON.parse(fs.readFileSync(`${OUTBOX}/${f}`, 'utf8')))
+    .filter((m) => m.to === to)
+    .sort((a, b) => (a.at < b.at ? 1 : -1));
+}
+const lastCode = (to: string, kind: 'verification' | 'password reset'): string | null =>
+  mailsTo(to)
+    .find((m) => m.subject.includes(kind))
+    ?.subject.match(/\d{6}/)?.[0] ?? null;
 type J = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 async function call(
@@ -213,9 +232,13 @@ try {
     password: 'short',
   });
   check(
-    'sign-up checks every field',
+    'sign-up checks every field (email is required)',
     bad.status === 422 &&
-      Boolean(bad.body.error?.fields?.phone && bad.body.error?.fields?.password),
+      Boolean(
+        bad.body.error?.fields?.phone &&
+        bad.body.error?.fields?.password &&
+        bad.body.error?.fields?.email,
+      ),
   );
   const tokens: string[] = [];
   for (const [i, phone] of PHONES.slice(0, 3).entries()) {
@@ -234,11 +257,66 @@ try {
     'three movers sign up and get a token',
     tokens.every((t) => t.length > 40),
   );
+
+  /* 1b. Email verification: a code is emailed at sign-up */
+  {
+    const t1 = tokens[0]!;
+    const code = lastCode('partner1@example.test', 'verification');
+    const me0 = (await call('GET', '/me', t1)).body.data;
+    check(
+      'sign-up emails a 6-digit verification code; the email is not verified yet',
+      Boolean(code) &&
+        me0?.emailVerified === false &&
+        me0?.profileCompletion?.missingKeys?.includes('emailVerified'),
+      `code ${code ? 'found' : 'missing'} (EMAIL_OUTBOX_DIR set: ${Boolean(OUTBOX)})`,
+    );
+    const tooSoon = await call('POST', '/me/email/send-code', t1);
+    check('a new code only after a minute (429)', tooSoon.status === 429, `${tooSoon.status}`);
+    const wrong = await call('POST', '/me/email/verify', t1, {
+      code: code === '000000' ? '111111' : '000000',
+    });
+    check(
+      'a wrong code is refused, with the tries left',
+      wrong.status === 422 && /4 tries left/.test(wrong.body.error?.fields?.code ?? ''),
+      JSON.stringify(wrong.body.error ?? ''),
+    );
+    const right = await call('POST', '/me/email/verify', t1, { code });
+    check(
+      'the right code verifies the email',
+      right.status === 200 && right.body.data?.emailVerified === true,
+      `${right.status}`,
+    );
+    const again = await call('POST', '/me/email/send-code', t1);
+    check(
+      'a verified email needs no new code (409 already-verified)',
+      again.status === 409 && again.body.error?.code === 'already-verified',
+    );
+    const noMail = await call('PATCH', '/me', t1, { email: '' });
+    check(
+      'the email cannot be removed from the profile',
+      noMail.status === 422 && Boolean(noMail.body.error?.fields?.email),
+    );
+    // A code proves only the address it went to: changing the email (even within the
+    // minute before a new code may be sent) makes the old code useless.
+    const oldCode = lastCode('partner2@example.test', 'verification');
+    const moved = await call('PATCH', '/me', tokens[1]!, { email: 'Partner2b@Example.test' });
+    const stale = await call('POST', '/me/email/verify', tokens[1]!, { code: oldCode });
+    check(
+      'a code sent to an old address cannot verify a new one; the new address gets its own',
+      moved.status === 200 &&
+        moved.body.data?.email === 'partner2b@example.test' &&
+        moved.body.data?.emailVerified === false &&
+        stale.status === 422 &&
+        Boolean(lastCode('partner2b@example.test', 'verification')),
+      `${moved.status} ${stale.status}`,
+    );
+  }
   const dup = await call('POST', '/auth/signup', null, {
     businessName: 'Again',
     ownerName: 'Again',
     phone: PHONES[0],
     password: 'Partner!2026x',
+    email: 'again@example.test',
     acceptAgreement: true,
   });
   check('the same phone cannot sign up twice', dup.status === 409);
@@ -274,8 +352,24 @@ try {
     me.body.data?.serviceCities?.[0]?.name === 'Noida' &&
       me.body.data?.profileCompletion?.missing?.includes('Aadhaar card'),
   );
+  check(
+    'what is missing also comes as stable keys (for the app to translate)',
+    me.body.data?.profileCompletion?.missingKeys?.includes('aadhaar') &&
+      me.body.data?.profileCompletion?.missingKeys?.length ===
+        me.body.data?.profileCompletion?.missing?.length,
+  );
+  const tooLong = await call('PATCH', '/me', tA, { about: 'x'.repeat(1001) });
+  check(
+    'too much text is refused clearly (422 with the field), not a server error',
+    tooLong.status === 422 && Boolean(tooLong.body.error?.fields?.about),
+    `${tooLong.status}`,
+  );
   for (const kind of ['aadhaar', 'pan', 'bank-proof']) await upload('/me/documents', tA, { kind });
   const docs = await call('GET', '/me/documents', tA);
+  check(
+    'each document says its file type',
+    docs.body.data?.documents?.find((d: J) => d.kind === 'pan')?.mimeType === 'image/png',
+  );
   check(
     'documents upload; all required in moves the account to review',
     docs.body.data?.allRequiredSubmitted === true &&
@@ -633,6 +727,17 @@ try {
     'the partner is told the payment was approved',
     (n1.body.data ?? []).some((n: J) => n.type === 'payment-approved'),
   );
+  {
+    const approved = (await call('GET', '/orders', tA)).body.data?.find(
+      (o: J) => o.status === 'active',
+    );
+    check(
+      'an order says how much was paid and the screenshot type',
+      typeof approved?.payment?.paidAmount === 'number' &&
+        'proofMimeType' in (approved?.payment ?? {}),
+      JSON.stringify(approved?.payment),
+    );
+  }
 
   /* 4. Selling: switch on with a test rule; a real website quote */
   await payload.updateGlobal({
@@ -725,10 +830,20 @@ try {
   );
 
   /* 5. Working the lead */
-  const la = (await call('GET', '/leads', tA)).body.data?.[0];
+  const leadList = (await call('GET', '/leads', tA)).body;
+  const la = leadList.data?.[0];
   check(
     'the partner sees the lead in their list',
     Boolean(la?.id) && la?.customer?.phone === phone,
+  );
+  const wonTab = await call('GET', '/leads?stage=won', tA);
+  check(
+    'the list counts every tab (all and each stage), whichever tab is open',
+    leadList.counts?.all === leadList.total &&
+      leadList.counts?.new >= 1 &&
+      wonTab.body.counts?.all === leadList.counts?.all &&
+      wonTab.body.total === 0,
+    JSON.stringify(leadList.counts),
   );
   const detail = (await call('GET', `/leads/${la.id}`, tA)).body.data;
   check(
@@ -1119,6 +1234,14 @@ try {
     `${meta?.cities?.length} live of ${meta?.allCities?.length}`,
   );
   check(
+    'meta: the support numbers (before sign-in too) and the privacy policy link',
+    meta?.support &&
+      'phone' in meta.support &&
+      'whatsapp' in meta.support &&
+      /\/privacy$/.test(meta?.privacyUrl ?? ''),
+    JSON.stringify({ support: meta?.support, privacyUrl: meta?.privacyUrl }),
+  );
+  check(
     'meta: the partner agreement text from the CMS',
     /Test partner agreement/.test(meta?.agreement?.text ?? ''),
   );
@@ -1368,7 +1491,8 @@ try {
   );
   check(
     'one feedback a day',
-    (await call('POST', '/feedback', tA, { rating: 5, answers })).status === 409,
+    (await call('POST', '/feedback', tA, { rating: 5, answers })).body.error?.code ===
+      'feedback-sent-today',
   );
 
   /* 13. Refer a friend */
@@ -1392,6 +1516,7 @@ try {
     ownerName: 'Owner 4',
     phone: PHONES[3],
     password: 'Partner!2026x',
+    email: 'partner4@example.test',
     acceptAgreement: true,
   };
   const badCode = await call('POST', '/auth/signup', null, {
@@ -1404,6 +1529,14 @@ try {
   );
   const signedD = await call('POST', '/auth/signup', null, { ...signupD, referralCode: ref?.code });
   const tD = signedD.body.data?.token as string;
+  const firstForm = (await call('GET', '/feedback/form', tD)).body.data;
+  check(
+    'feedback: questions about leads wait until the partner has had a lead',
+    firstForm?.questions?.length > 0 &&
+      firstForm.questions.every((q: J) => q.topic === 'app') &&
+      form?.questions?.some((q: J) => q.topic === 'leads'),
+    JSON.stringify(firstForm?.questions?.map((q: J) => q.topic)),
+  );
   const pD = (
     await payload.find({
       collection: 'partners',
@@ -1706,7 +1839,7 @@ try {
     const before = await setupChecklist(payload);
     check(
       'the desk checklist shows what is set up (payment details done)',
-      before.find((x) => x.key === 'payments')?.done === true && before.length === 5,
+      before.find((x) => x.key === 'payments')?.done === true && before.length === 6,
     );
     await payload.updateGlobal({
       slug: 'partner-marketplace',
@@ -1789,6 +1922,66 @@ try {
       (await call('GET', '/me', tB)).status === 401 &&
       (await call('GET', '/me', changed.body.data?.token)).status === 200,
   );
+
+  /* 14b. Forgot password: a code to the verified email, then a new password */
+  {
+    const { sql } = await import('@payloadcms/db-postgres');
+    // Partner 3 verified their email earlier (their sign-up code went out long ago).
+    await (
+      payload.db as unknown as { drizzle: { execute: (q: unknown) => Promise<unknown> } }
+    ).drizzle.execute(sql`UPDATE partners SET email_verified_at = now() WHERE id = ${pC.id}`);
+    const unknown = await call('POST', '/auth/forgot-password', null, { phone: '9900000199' });
+    const unverified = await call('POST', '/auth/forgot-password', null, { phone: PHONES[1] });
+    const asked = await call('POST', '/auth/forgot-password', null, { phone: PHONES[2] });
+    check(
+      'forgot password answers the same for every number (nobody can test who is a partner)',
+      unknown.status === 200 &&
+        asked.status === 200 &&
+        unknown.body.data?.message === asked.body.data?.message,
+    );
+    check(
+      'no reset code goes to an email that was never verified',
+      !lastCode('partner2@example.test', 'password reset') && unverified.status === 200,
+    );
+    const code = lastCode('partner3@example.test', 'password reset');
+    const bad = await call('POST', '/auth/reset-password', null, {
+      phone: PHONES[2],
+      code: code === '000000' ? '111111' : '000000',
+      password: 'Partner!2028z',
+    });
+    check(
+      'a wrong reset code is refused',
+      bad.status === 422 && Boolean(bad.body.error?.fields?.code),
+    );
+    const reset = await call('POST', '/auth/reset-password', null, {
+      phone: PHONES[2],
+      code,
+      password: 'Partner!2028z',
+    });
+    const relogin = await call('POST', '/auth/login', null, {
+      phone: PHONES[2],
+      password: 'Partner!2028z',
+    });
+    check(
+      'the reset code sets a new password, unlocks the account and signs in',
+      Boolean(code) &&
+        reset.status === 200 &&
+        (reset.body.data?.token ?? '').length > 40 &&
+        relogin.status === 200,
+      `${reset.status} ${JSON.stringify(reset.body.error ?? '')}`,
+    );
+    check(
+      'every other phone is signed out, and the email is told',
+      (await call('GET', '/me', tC)).status === 401 &&
+        mailsTo('partner3@example.test').some((m) => /password was changed/.test(m.subject)),
+    );
+    const reused = await call('POST', '/auth/reset-password', null, {
+      phone: PHONES[2],
+      code,
+      password: 'Partner!2029q',
+    });
+    check('a reset code works only once', reused.status === 422);
+  }
 } finally {
   await payload
     .delete({

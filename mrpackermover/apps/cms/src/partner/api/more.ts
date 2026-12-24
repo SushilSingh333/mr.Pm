@@ -21,7 +21,7 @@ import { dailyMinimums, istDayStart, simulate, sweep } from '../engine.js';
 import { liveCities } from '../cities.js';
 import { marketSettings, paymentsReady } from '../settings.js';
 import { orderOut } from './commerce.js';
-import { partnerOut } from './account.js';
+import { mimeTypes, partnerOut } from './account.js';
 import { BASE, body, fail, idOf, iso, ok, paging, param, query, withPartner } from './http.js';
 import { adminUrl, alertStaff } from '../staff-alerts.js';
 
@@ -124,6 +124,17 @@ const home: Endpoint = {
           type: 'profile',
           message: `Complete your profile: ${profile.profileCompletion.missing.slice(0, 3).join(', ')}.`,
         });
+      // Without a verified email they cannot reset a forgotten password themselves.
+      if (!profile.email)
+        alerts.push({
+          type: 'email',
+          message: 'Add your email so you can reset your password yourself.',
+        });
+      else if (!profile.emailVerified)
+        alerts.push({
+          type: 'email',
+          message: 'Verify your email: enter the code we sent you, or ask for a new one.',
+        });
       if (partner.status === 'verified' && !packages.some((x) => x.status === 'active'))
         alerts.push({ type: 'package', message: 'Buy a package to start receiving leads.' });
       for (const x of packages)
@@ -153,7 +164,14 @@ const home: Endpoint = {
         },
         profileCompletion: profile.profileCompletion,
         packages,
-        leads: { new: fresh, dueToday, thisMonth, wonThisMonth, today, todayMinimum },
+        leads: {
+          new: fresh,
+          dueToday,
+          thisMonth,
+          wonThisMonth,
+          today,
+          todayMinimum,
+        },
         unreadNotifications: unread.totalDocs,
         pendingOrders: pending.totalDocs,
         complaintsToAnswer: complaints.totalDocs,
@@ -331,7 +349,7 @@ const support: Endpoint = {
   ),
 };
 
-function ticketOut(t: Row, full: boolean) {
+function ticketOut(t: Row, full: boolean, mimes: Map<number, string> = new Map()) {
   const msgs = (t.messages as Row[]) ?? [];
   const base = {
     id: Number(t.id),
@@ -353,11 +371,23 @@ function ticketOut(t: Row, full: boolean) {
           authorName: m.from === 'staff' ? String(m.authorName ?? 'MrMoverPacker') : null,
           body: String(m.body),
           attachmentFileId: idOf(m.attachment) ? Number(idOf(m.attachment)) : null,
+          attachmentMimeType: mimes.get(Number(idOf(m.attachment))) ?? null,
           at: iso(m.at),
         })),
       }
     : base;
 }
+
+/** A ticket with its attachments' file types, for the app. */
+const fullTicket = async (req: PayloadRequest, t: Row) =>
+  ticketOut(
+    t,
+    true,
+    await mimeTypes(
+      req,
+      ((t.messages as Row[]) ?? []).map((m) => m.attachment),
+    ),
+  );
 
 async function myTicket(req: PayloadRequest, partner: PartnerDoc): Promise<Row | null> {
   const t = (await req.payload
@@ -423,7 +453,7 @@ const createTicket: Endpoint = {
         overrideAccess: true,
       });
       if (open.totalDocs >= 10)
-        return fail('conflict', 'You have 10 open tickets. Please wait for replies.');
+        return fail('too-many-tickets', 'You have 10 open tickets. Please wait for replies.');
       const related = async (
         collection: 'partner-subscriptions' | 'lead-allocations',
         v: unknown,
@@ -460,7 +490,7 @@ const createTicket: Endpoint = {
         url: adminUrl('partner-tickets', Number(t.id)),
         tag: `ticket-${t.id}`,
       });
-      return ok(ticketOut(t, true), 201);
+      return ok(await fullTicket(req, t), 201);
     },
     { needs: 'any' },
   ),
@@ -472,7 +502,7 @@ const getTicket: Endpoint = {
   handler: withPartner(
     async (req, partner) => {
       const t = await myTicket(req, partner);
-      return t ? ok(ticketOut(t, true)) : fail('not-found', 'Ticket not found.');
+      return t ? ok(await fullTicket(req, t)) : fail('not-found', 'Ticket not found.');
     },
     { needs: 'any' },
   ),
@@ -486,7 +516,7 @@ const replyTicket: Endpoint = {
       const t = await myTicket(req, partner);
       if (!t) return fail('not-found', 'Ticket not found.');
       if (t.status === 'closed')
-        return fail('conflict', 'This ticket is closed. Please open a new one.');
+        return fail('closed', 'This ticket is closed. Please open a new one.');
       const text = String((await body(req)).body ?? '').trim();
       if (text.length < 1 || text.length > 4000)
         return fail('validation', 'Write a message.', { body: 'Required.' });
@@ -521,7 +551,7 @@ const replyTicket: Endpoint = {
         url: adminUrl('partner-tickets', Number(t.id)),
         tag: `ticket-${t.id}`,
       });
-      return ok(ticketOut(updated, true), 201);
+      return ok(await fullTicket(req, updated), 201);
     },
     { needs: 'any' },
   ),
@@ -541,6 +571,11 @@ const meta: Endpoint = {
       .sort((a, b) => a.name.localeCompare(b.name));
     // Where leads come from: the cities live on our website.
     const cities = await liveCities(req.payload);
+    // Before sign-in too ("Forgot password? Call us"): the same numbers as /support.
+    const org = (await req.payload
+      .findGlobal({ slug: 'org-profile' as never, depth: 0, overrideAccess: true })
+      .catch(() => ({}))) as Row;
+    const site = process.env.PUBLIC_SITE_URL || 'https://mrmoverpacker.com';
     return ok({
       moveKinds: MOVE_KINDS.filter((k) => k.value !== 'other'),
       leadStages: ALLOCATION_STAGES,
@@ -565,6 +600,11 @@ const meta: Endpoint = {
         url: s.agreementUrl || null,
         text: s.agreementText?.trim() || null,
       },
+      support: {
+        phone: s.supportPhone || (org.phone as string) || null,
+        whatsapp: s.supportWhatsapp || (org.whatsapp as string) || null,
+      },
+      privacyUrl: new URL('/privacy', site).toString(),
       complaintCategories: COMPLAINT_CATEGORIES,
       complaintStatuses: COMPLAINT_STATUS,
       // Which optional menu items the app shows.

@@ -38,6 +38,13 @@ export type ErrorCode =
   | 'payments-not-ready'
   | 'report-window-closed'
   | 'already-reported'
+  | 'too-many-orders'
+  | 'too-many-tickets'
+  | 'too-many-lead-requests'
+  | 'feedback-sent-today'
+  | 'closed'
+  | 'already-verified'
+  | 'email-not-sent'
   | 'server';
 
 const STATUS: Record<ErrorCode, number> = {
@@ -56,6 +63,13 @@ const STATUS: Record<ErrorCode, number> = {
   'payments-not-ready': 409,
   'report-window-closed': 409,
   'already-reported': 409,
+  'too-many-orders': 409,
+  'too-many-tickets': 409,
+  'too-many-lead-requests': 409,
+  'feedback-sent-today': 409,
+  closed: 409,
+  'already-verified': 409,
+  'email-not-sent': 503,
   server: 500,
 };
 

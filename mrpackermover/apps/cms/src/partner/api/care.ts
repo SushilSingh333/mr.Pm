@@ -11,7 +11,7 @@ import {
 import { placeIndex } from '../../lib/lead-classify.js';
 import { codeFor, normaliseCode, referrerFor } from '../referrals.js';
 import { marketSettings } from '../settings.js';
-import { saveUpload } from './account.js';
+import { mimeTypes, saveUpload } from './account.js';
 import {
   BASE,
   body,
@@ -39,7 +39,7 @@ const label = (list: readonly { value: string; label: string }[], v: unknown) =>
 
 /* ── Customer complaints ──────────────────────────────────────────────────── */
 
-function complaintOut(c: Row, full: boolean) {
+function complaintOut(c: Row, full: boolean, mimes: Map<number, string> = new Map()) {
   const msgs = (c.messages as Row[]) ?? [];
   const status = String(c.status);
   const closed = COMPLAINT_CLOSED.includes(status);
@@ -66,12 +66,20 @@ function complaintOut(c: Row, full: boolean) {
       authorName: m.from === 'staff' ? String(m.authorName ?? 'MrMoverPacker') : null,
       body: String(m.body),
       attachmentFileId: idOf(m.attachment) ? Number(idOf(m.attachment)) : null,
+      attachmentMimeType: mimes.get(Number(idOf(m.attachment))) ?? null,
       at: iso(m.at),
     })),
     resolution: closed ? ((c.resolution as string) ?? null) : null,
     resolvedAt: closed ? iso(c.resolvedAt) : null,
   };
 }
+
+/** File types of a conversation's attachments. */
+const attachmentTypes = (req: PayloadRequest, c: Row) =>
+  mimeTypes(
+    req,
+    ((c.messages as Row[]) ?? []).map((m) => m.attachment),
+  );
 
 async function myComplaint(req: PayloadRequest, partner: PartnerDoc): Promise<Row | null> {
   const c = (await req.payload
@@ -93,7 +101,11 @@ const listComplaints: Endpoint = {
       const { page, limit } = paging(req);
       const where: Row[] = [{ partner: { equals: partner.id } }];
       const status = query(req, 'status');
-      if (status) where.push({ status: { in: status.split(',') } });
+      if (status) {
+        const known = status.split(',').filter((v) => COMPLAINT_STATUS.some((x) => x.value === v));
+        // Only real statuses reach the database; none at all matches nothing.
+        where.push(known.length ? { status: { in: known } } : { id: { equals: -1 } });
+      }
       const res = await req.payload.find({
         collection: 'partner-complaints',
         where: { and: where } as never,
@@ -126,7 +138,9 @@ const getComplaint: Endpoint = {
   handler: withPartner(
     async (req, partner) => {
       const c = await myComplaint(req, partner);
-      return c ? ok(complaintOut(c, true)) : fail('not-found', 'Complaint not found.');
+      return c
+        ? ok(complaintOut(c, true, await attachmentTypes(req, c)))
+        : fail('not-found', 'Complaint not found.');
     },
     { needs: 'any' },
   ),
@@ -140,7 +154,7 @@ const replyComplaint: Endpoint = {
       const c = await myComplaint(req, partner);
       if (!c) return fail('not-found', 'Complaint not found.');
       if (COMPLAINT_CLOSED.includes(String(c.status))) {
-        return fail('conflict', 'This complaint is closed. Raise a support ticket if you need to.');
+        return fail('closed', 'This complaint is closed. Raise a support ticket if you need to.');
       }
       const b = await body(req);
       const text = String(b.body ?? '').trim();
@@ -177,7 +191,7 @@ const replyComplaint: Endpoint = {
         url: adminUrl('partner-complaints', Number(c.id)),
         tag: `complaint-${c.id}`,
       });
-      return ok(complaintOut(updated, true), 201);
+      return ok(complaintOut(updated, true, await attachmentTypes(req, updated)), 201);
     },
     { needs: 'any' },
   ),
@@ -200,20 +214,41 @@ async function lastFeedbackAt(req: PayloadRequest, partnerId: number): Promise<s
 }
 const FEEDBACK_GAP_MS = 24 * 3600000;
 
+/** A question about leads (they mention leads, customers or quotes): asked once there is one. */
+const LEAD_TOPIC = /\b(leads?|customers?|quotes?|quoted)\b/i;
+const topicOf = (question: string): 'leads' | 'app' =>
+  LEAD_TOPIC.test(question) ? 'leads' : 'app';
+
+/** The questions this partner is asked: none about leads before their first lead. */
+async function questionsFor(req: PayloadRequest, partnerId: number) {
+  const s = await marketSettings(req.payload);
+  const hadALead =
+    (
+      await req.payload.count({
+        collection: 'lead-allocations',
+        where: { partner: { equals: partnerId } } as never,
+        overrideAccess: true,
+      })
+    ).totalDocs > 0;
+  return s.feedbackQuestions
+    .map((q) => ({ ...q, topic: topicOf(q.question) }))
+    .filter((q) => hadALead || q.topic !== 'leads');
+}
+
 const feedbackForm: Endpoint = {
   path: `${BASE}/feedback/form`,
   method: 'get',
   handler: withPartner(
     async (req, partner) => {
-      const s = await marketSettings(req.payload);
       const last = await lastFeedbackAt(req, partner.id);
       return ok({
         ratingQuestion: 'How would you rate the app?',
-        questions: s.feedbackQuestions.map((q) => ({
+        questions: (await questionsFor(req, partner.id)).map((q) => ({
           id: String(q.id),
           question: q.question,
           type: q.type,
           required: Boolean(q.required),
+          topic: q.topic,
         })),
         commentLabel: 'Anything else you want to tell us?',
         lastSentAt: last,
@@ -231,9 +266,8 @@ const sendFeedback: Endpoint = {
     async (req, partner) => {
       const last = await lastFeedbackAt(req, partner.id);
       if (last && Date.now() - new Date(last).getTime() < FEEDBACK_GAP_MS) {
-        return fail('conflict', 'You already sent feedback today. Thank you!');
+        return fail('feedback-sent-today', 'You already sent feedback today. Thank you!');
       }
-      const s = await marketSettings(req.payload);
       const b = await body(req);
       const fields: Record<string, string> = {};
       const rating = Number(b.rating);
@@ -241,7 +275,7 @@ const sendFeedback: Endpoint = {
         fields.rating = 'Pick 1 to 5 stars.';
       const given = (b.answers && typeof b.answers === 'object' ? b.answers : {}) as Row;
       const answers: { question: string; answer: string }[] = [];
-      for (const q of s.feedbackQuestions) {
+      for (const q of await questionsFor(req, partner.id)) {
         const raw = given[String(q.id)];
         const empty = raw == null || String(raw).trim() === '';
         if (empty) {
@@ -462,7 +496,10 @@ const createLeadRequest: Endpoint = {
         overrideAccess: true,
       });
       if (open.totalDocs >= 3) {
-        return fail('conflict', 'You have 3 requests open already. We will call you soon.');
+        return fail(
+          'too-many-lead-requests',
+          'You have 3 requests open already. We will call you soon.',
+        );
       }
       const names = cities.map((id) => index.byId.get(id)!.name).join(', ');
       const created = (await req.payload.create({
@@ -527,7 +564,7 @@ const cancelLeadRequest: Endpoint = {
         return fail('not-found', 'Request not found.');
       }
       if (!['new', 'in-touch'].includes(String(r.status))) {
-        return fail('conflict', 'This request is already closed.');
+        return fail('closed', 'This request is already closed.');
       }
       const updated = (await req.payload.update({
         collection: 'partner-lead-requests',

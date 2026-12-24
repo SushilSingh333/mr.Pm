@@ -1,6 +1,7 @@
 import { sql } from '@payloadcms/db-postgres';
 import type { Payload } from 'payload';
 import type { MaterialIcon } from '../components/icons/material.js';
+import { emailStatus } from './email.js';
 
 /**
  * The Partner desk's numbers: what partners are waiting on us for, and where they want
@@ -283,6 +284,7 @@ export async function setupChecklist(payload: Payload): Promise<SetupItem[]> {
     .catch(() => 0);
   const has = (v: unknown) => Boolean(String(v ?? '').trim());
   const settings = '/admin/globals/partner-marketplace';
+  const mail = emailStatus();
   return [
     {
       key: 'payments',
@@ -307,6 +309,18 @@ export async function setupChecklist(payload: Payload): Promise<SetupItem[]> {
       href: settings,
       done: has(g.agreementText),
       required: true,
+    },
+    {
+      key: 'email',
+      label: 'Emails to partners (verification codes)',
+      hint: !mail.configured
+        ? 'Not set up: add the Brevo key to the CMS .env (EMAIL_PROVIDER, BREVO_API_KEY). Partners cannot verify their email or reset a password.'
+        : mail.last && !mail.last.ok
+          ? `The last email failed (${mail.last.error}). Check Brevo: the API key, and the server IP under Security → Authorized IPs.`
+          : 'Working. Codes are sent from noreply@mrmoverpacker.com through Brevo.',
+      href: 'https://app.brevo.com/settings/keys/api',
+      done: mail.configured && (!mail.last || mail.last.ok),
+      required: false,
     },
     {
       key: 'support',

@@ -1810,6 +1810,10 @@ export interface Partner {
    */
   status: 'pending' | 'under-review' | 'verified' | 'suspended' | 'rejected';
   /**
+   * Set when the partner types the code we emailed. Empty = not verified (they cannot reset their password by email). Changing the email clears it.
+   */
+  emailVerifiedAt?: string | null;
+  /**
    * Shown to the partner.
    */
   rejectionReason?: string | null;
@@ -1855,6 +1859,11 @@ export interface Partner {
   failedLogins?: number | null;
   lockedUntil?: string | null;
   passwordChangedAt?: string | null;
+  emailCodeHash?: string | null;
+  emailCodePurpose?: string | null;
+  emailCodeExpiresAt?: string | null;
+  emailCodeTries?: number | null;
+  emailCodeSentAt?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -3664,6 +3673,7 @@ export interface PartnersSelect<T extends boolean = true> {
   history?: T;
   photo?: T;
   status?: T;
+  emailVerifiedAt?: T;
   rejectionReason?: T;
   relationshipManager?: T;
   relationshipManagerPhone?: T;
@@ -3683,6 +3693,11 @@ export interface PartnersSelect<T extends boolean = true> {
   failedLogins?: T;
   lockedUntil?: T;
   passwordChangedAt?: T;
+  emailCodeHash?: T;
+  emailCodePurpose?: T;
+  emailCodeExpiresAt?: T;
+  emailCodeTries?: T;
+  emailCodeSentAt?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -4605,7 +4620,7 @@ export interface PartnerMarketplace {
    */
   referralTerms?: string | null;
   /**
-   * Shown in this order. Changing a question does not change answers already sent.
+   * Shown in this order. Questions that mention leads, customers or quotes are asked only after the partner’s first lead. Changing a question does not change answers already sent.
    */
   feedbackQuestions?:
     | {

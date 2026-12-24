@@ -22,6 +22,15 @@ import {
   type FileKind,
 } from '../constants.js';
 import { PARTNER_FILES_DIR } from '../collections/PartnerFiles.js';
+import {
+  CODE_MINUTES,
+  checkCode,
+  codeProblem,
+  markEmailVerified,
+  RESEND_SECONDS,
+  sendCode,
+} from '../email-codes.js';
+import { maskEmail, passwordChangedEmail, sendEmail } from '../email.js';
 import { dailyMinimums } from '../engine.js';
 import { recordReferral, referrerFor } from '../referrals.js';
 import {
@@ -52,6 +61,27 @@ const db = (req: PayloadRequest) =>
   ).drizzle;
 
 /** Required KYC documents and the partner's latest upload for each kind. */
+/** The type (image/jpeg, application/pdf...) of each partner file, so the app knows how to show it. */
+export async function mimeTypes(req: PayloadRequest, ids: unknown[]): Promise<Map<number, string>> {
+  const want = [...new Set(ids.map((v) => Number(idOf(v))).filter((n) => n > 0))];
+  if (!want.length) return new Map();
+  const res = await req.payload.find({
+    collection: 'partner-files',
+    where: { id: { in: want } } as never,
+    select: { mimeType: true } as never,
+    depth: 0,
+    limit: want.length,
+    pagination: false,
+    overrideAccess: true,
+  });
+  return new Map(
+    (res.docs as unknown as { id: number; mimeType?: string }[]).map((d) => [
+      Number(d.id),
+      String(d.mimeType ?? ''),
+    ]),
+  );
+}
+
 async function documentState(req: PayloadRequest, partnerId: number) {
   const files = (
     await req.payload.find({
@@ -73,6 +103,7 @@ async function documentState(req: PayloadRequest, partnerId: number) {
       status: latest ? String(latest.status) : 'missing',
       reviewNote: latest?.reviewNote ? String(latest.reviewNote) : null,
       fileId: latest ? Number(latest.id) : null,
+      mimeType: latest ? String(latest.mimeType ?? '') || null : null,
       uploadedAt: iso(latest?.createdAt),
     };
   });
@@ -83,23 +114,27 @@ async function documentState(req: PayloadRequest, partnerId: number) {
 export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
   const minimum = (await dailyMinimums(req.payload, [p.id])).get(Number(p.id)) ?? 0;
   const { kyc } = await documentState(req, p.id);
-  const checks: [string, boolean][] = [
-    ['Business name', Boolean(p.businessName)],
-    ['Owner name', Boolean(p.ownerName)],
-    ['Email', Boolean(p.email)],
-    ['Address', Boolean(p.address)],
-    ['City', Boolean(idOf(p.city))],
-    ['Service cities', ((p.serviceCities as unknown[]) ?? []).length > 0],
-    ['Kinds of move', ((p.moveKinds as unknown[]) ?? []).length > 0],
+  // [key, label, done]: the key is the profile field or the document kind, for the app to
+  // translate; the label is the English text.
+  const checks: [string, string, boolean][] = [
+    ['businessName', 'Business name', Boolean(p.businessName)],
+    ['ownerName', 'Owner name', Boolean(p.ownerName)],
+    ['email', 'Email', Boolean(p.email)],
+    ['emailVerified', 'Verify your email', Boolean(p.email && p.emailVerifiedAt)],
+    ['address', 'Address', Boolean(p.address)],
+    ['city', 'City', Boolean(idOf(p.city))],
+    ['serviceCities', 'Service cities', ((p.serviceCities as unknown[]) ?? []).length > 0],
+    ['moveKinds', 'Kinds of move', ((p.moveKinds as unknown[]) ?? []).length > 0],
     ...REQUIRED_KYC.map(
       (k) =>
         [
+          k,
           FILE_KINDS.find((f) => f.value === k)!.label,
           kyc.some((d) => d.kind === k && d.status !== 'missing' && d.status !== 'rejected'),
-        ] as [string, boolean],
+        ] as [string, string, boolean],
     ),
   ];
-  const done = checks.filter(([, v]) => v).length;
+  const done = checks.filter(([, , v]) => v).length;
   const rmId = idOf(p.relationshipManager);
   let rm: { name: string; phone: string | null; email: string | null } | null = null;
   if (rmId) {
@@ -119,6 +154,8 @@ export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
     ownerName: p.ownerName,
     phone: p.phone,
     email: (p.email as string) ?? null,
+    // Verified by a code we emailed; needed to reset a forgotten password in the app.
+    emailVerified: Boolean(p.email && p.emailVerifiedAt),
     address: (p.address as string) ?? null,
     city: await cityRef(req, p.city),
     serviceCities: await Promise.all(
@@ -141,9 +178,15 @@ export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
     relationshipManager: rm,
     profileCompletion: {
       percent: Math.round((done / checks.length) * 100),
-      missing: checks.filter(([, v]) => !v).map(([k]) => k),
+      missing: checks.filter(([, , v]) => !v).map(([, label]) => label),
+      missingKeys: checks.filter(([, , v]) => !v).map(([key]) => key),
     },
-    photo: idOf(p.photo) ? { fileId: Number(idOf(p.photo)) } : null,
+    photo: idOf(p.photo)
+      ? {
+          fileId: Number(idOf(p.photo)),
+          mimeType: (await mimeTypes(req, [p.photo])).get(Number(idOf(p.photo))) ?? null,
+        }
+      : null,
     createdAt: iso(p.createdAt),
   };
 }
@@ -164,11 +207,20 @@ const signup: Endpoint = {
     const businessName = String(b.businessName ?? '').trim();
     const ownerName = String(b.ownerName ?? '').trim();
     const phone = phoneCore(String(b.phone ?? ''));
-    const email = String(b.email ?? '').trim();
+    const email = String(b.email ?? '')
+      .trim()
+      .toLowerCase();
     if (businessName.length < 2) fields.businessName = 'Enter your business name.';
+    else if (businessName.length > MAX_LENGTH.businessName)
+      fields.businessName = `At most ${MAX_LENGTH.businessName} characters.`;
     if (ownerName.length < 2) fields.ownerName = 'Enter the owner name.';
+    else if (ownerName.length > MAX_LENGTH.ownerName)
+      fields.ownerName = `At most ${MAX_LENGTH.ownerName} characters.`;
     if (!phone) fields.phone = 'Enter a 10-digit mobile number.';
-    if (email && !EMAIL.test(email)) fields.email = 'Enter a valid email.';
+    // Required: the only way to reset a forgotten password without calling us.
+    if (!email) fields.email = 'Enter your email address.';
+    else if (!EMAIL.test(email) || email.length > MAX_LENGTH.email)
+      fields.email = 'Enter a valid email.';
     const pwProblem = passwordProblem(b.password);
     if (pwProblem) fields.password = pwProblem;
     if (b.acceptAgreement !== true) fields.acceptAgreement = 'Please accept the partner agreement.';
@@ -196,7 +248,7 @@ const signup: Endpoint = {
         businessName,
         ownerName,
         phone,
-        email: email || undefined,
+        email,
         city: idOf(b.city) ? Number(idOf(b.city)) : undefined,
         status: 'pending',
         passwordHash: await hashPassword(String(b.password)),
@@ -221,8 +273,10 @@ const signup: Endpoint = {
         created as unknown as Record<string, unknown>,
       ).catch((e) => req.payload.logger.warn({ err: e }, 'partner signup: referral not recorded'));
     }
+    // The verification code goes out now; the app shows the "enter the code" screen.
+    const code = await sendCode(req.payload, created, email, 'verify');
     const t = signPartnerToken(created.id, 0);
-    return ok({ ...t, partner: await partnerOut(req, created) }, 201);
+    return ok({ ...t, partner: await partnerOut(req, created), emailCodeSent: code.ok }, 201);
   }),
 };
 
@@ -369,64 +423,84 @@ const EDITABLE = [
   'gstNumber',
   'panNumber',
 ] as const;
+/** Longest text each profile field takes (the app should stop typing there too). */
+export const MAX_LENGTH: Record<(typeof EDITABLE)[number], number> = {
+  businessName: 100,
+  ownerName: 100,
+  email: 254,
+  address: 500,
+  about: 1000,
+  gstNumber: 20,
+  panNumber: 20,
+};
 
 const updateMe: Endpoint = {
   path: `${BASE}/me`,
   method: 'patch',
-  handler: withPartner(async (req, partner) => {
-    const b = await body(req);
-    const data: Record<string, unknown> = {};
-    const fields: Record<string, string> = {};
-    for (const k of EDITABLE) {
-      if (!(k in b)) continue;
-      const v = b[k] == null ? '' : String(b[k]).trim();
-      if ((k === 'businessName' || k === 'ownerName') && v.length < 2) fields[k] = 'Too short.';
-      else if (k === 'email' && v && !EMAIL.test(v)) fields[k] = 'Enter a valid email.';
-      else data[k] = v || null;
-    }
-    for (const k of ['yearsInBusiness', 'teamSize', 'dailyLeadCap'] as const) {
-      if (!(k in b)) continue;
-      if (b[k] == null || b[k] === '') data[k] = null;
-      else if (!Number.isFinite(Number(b[k])) || Number(b[k]) < 0) fields[k] = 'Enter a number.';
-      else data[k] = Math.round(Number(b[k]));
-    }
-    if ('paused' in b) data.paused = b.paused === true;
-    // Packages with a daily minimum run every day: no pausing, no limit below it.
-    const minimum = (await dailyMinimums(req.payload, [partner.id])).get(Number(partner.id)) ?? 0;
-    if (minimum > 0 && data.paused === true && !partner.paused) {
-      return fail(
-        'daily-minimum',
-        `Your package gives you at least ${minimum} lead${minimum === 1 ? '' : 's'} a day, so new leads cannot be paused while it runs. Please call your relationship manager if you need a break.`,
-      );
-    }
-    if (minimum > 0 && typeof data.dailyLeadCap === 'number' && data.dailyLeadCap < minimum) {
-      fields.dailyLeadCap = `At least ${minimum} a day while your package runs.`;
-    }
-    if ('city' in b) data.city = idOf(b.city) ? Number(idOf(b.city)) : null;
-    if ('serviceCities' in b) {
-      if (!Array.isArray(b.serviceCities)) fields.serviceCities = 'A list of city ids.';
-      else
-        data.serviceCities = b.serviceCities
-          .map((c) => Number(idOf(c)))
-          .filter(Number.isFinite)
-          .slice(0, 30);
-    }
-    if ('moveKinds' in b) {
-      if (!Array.isArray(b.moveKinds) || b.moveKinds.some((k) => !KINDS.has(String(k))))
-        fields.moveKinds = 'Unknown kind of move.';
-      else data.moveKinds = [...new Set(b.moveKinds.map(String))];
-    }
-    if (Object.keys(fields).length)
-      return fail('validation', 'Please check the highlighted fields.', fields);
-    const updated = (await req.payload.update({
-      collection: 'partners',
-      id: partner.id,
-      data: data as never,
-      depth: 0,
-      overrideAccess: true,
-    })) as unknown as PartnerDoc;
-    return ok(await partnerOut(req, updated));
-  }),
+  handler: withPartner(
+    async (req, partner) => {
+      const b = await body(req);
+      const data: Record<string, unknown> = {};
+      const fields: Record<string, string> = {};
+      for (const k of EDITABLE) {
+        if (!(k in b)) continue;
+        const v = b[k] == null ? '' : String(b[k]).trim();
+        if ((k === 'businessName' || k === 'ownerName') && v.length < 2) fields[k] = 'Too short.';
+        else if (k === 'email' && !v) fields[k] = 'Your email is needed to reset your password.';
+        else if (v.length > MAX_LENGTH[k]) fields[k] = `At most ${MAX_LENGTH[k]} characters.`;
+        else if (k === 'email' && v && !EMAIL.test(v)) fields[k] = 'Enter a valid email.';
+        else data[k] = v || null;
+      }
+      for (const k of ['yearsInBusiness', 'teamSize', 'dailyLeadCap'] as const) {
+        if (!(k in b)) continue;
+        if (b[k] == null || b[k] === '') data[k] = null;
+        else if (!Number.isFinite(Number(b[k])) || Number(b[k]) < 0) fields[k] = 'Enter a number.';
+        else data[k] = Math.round(Number(b[k]));
+      }
+      if ('paused' in b) data.paused = b.paused === true;
+      // Packages with a daily minimum run every day: no pausing, no limit below it.
+      const minimum = (await dailyMinimums(req.payload, [partner.id])).get(Number(partner.id)) ?? 0;
+      if (minimum > 0 && data.paused === true && !partner.paused) {
+        return fail(
+          'daily-minimum',
+          `Your package gives you at least ${minimum} lead${minimum === 1 ? '' : 's'} a day, so new leads cannot be paused while it runs. Please call your relationship manager if you need a break.`,
+        );
+      }
+      if (minimum > 0 && typeof data.dailyLeadCap === 'number' && data.dailyLeadCap < minimum) {
+        fields.dailyLeadCap = `At least ${minimum} a day while your package runs.`;
+      }
+      if ('city' in b) data.city = idOf(b.city) ? Number(idOf(b.city)) : null;
+      if ('serviceCities' in b) {
+        if (!Array.isArray(b.serviceCities)) fields.serviceCities = 'A list of city ids.';
+        else
+          data.serviceCities = b.serviceCities
+            .map((c) => Number(idOf(c)))
+            .filter(Number.isFinite)
+            .slice(0, 30);
+      }
+      if ('moveKinds' in b) {
+        if (!Array.isArray(b.moveKinds) || b.moveKinds.some((k) => !KINDS.has(String(k))))
+          fields.moveKinds = 'Unknown kind of move.';
+        else data.moveKinds = [...new Set(b.moveKinds.map(String))];
+      }
+      if (Object.keys(fields).length)
+        return fail('validation', 'Please check the highlighted fields.', fields);
+      const updated = (await req.payload.update({
+        collection: 'partners',
+        id: partner.id,
+        data: data as never,
+        depth: 0,
+        overrideAccess: true,
+      })) as unknown as PartnerDoc;
+      // A new address is not verified yet: its code goes out now.
+      if (updated.email && updated.email !== partner.email) {
+        await sendCode(req.payload, updated, String(updated.email), 'verify');
+      }
+      return ok(await partnerOut(req, updated));
+    },
+    // Any status: a rejected partner fixes what we asked for before sending documents again.
+    { needs: 'any' },
+  ),
 };
 
 const listDocuments: Endpoint = {
@@ -509,11 +583,12 @@ const uploadDocument: Endpoint = {
       const complete = REQUIRED_KYC.every((k) =>
         kyc.find((d) => d.kind === k && !['missing', 'rejected'].includes(d.status)),
       );
-      if (complete && partner.status === 'pending') {
+      // A rejected partner who sends documents again is reviewed again.
+      if (complete && (partner.status === 'pending' || partner.status === 'rejected')) {
         await req.payload.update({
           collection: 'partners',
           id: partner.id,
-          data: { status: 'under-review' } as never,
+          data: { status: 'under-review', rejectionReason: null } as never,
           overrideAccess: true,
         });
         alertStaff(req.payload, partner.id, {
@@ -616,6 +691,162 @@ const removePhoto: Endpoint = {
   ),
 };
 
+/* ── Email verification and "forgot password" (codes by email) ───────────── */
+
+/** Email a new verification code (the app's "Resend code"). */
+const sendEmailCode: Endpoint = {
+  path: `${BASE}/me/email/send-code`,
+  method: 'post',
+  handler: withPartner(
+    async (req, partner) => {
+      const email = String(partner.email ?? '');
+      if (!email) return fail('validation', 'Add your email first.', { email: 'Required.' });
+      if (partner.emailVerifiedAt)
+        return fail('already-verified', 'Your email is already verified.');
+      const r = await sendCode(req.payload, partner, email, 'verify');
+      if (!r.ok && r.reason === 'wait')
+        return fail(
+          'rate-limited',
+          `Please wait ${r.seconds} seconds before asking for another code.`,
+        );
+      if (!r.ok)
+        return fail(
+          'email-not-sent',
+          'We could not send the email just now. Please try again in a few minutes.',
+        );
+      return ok({
+        sent: true,
+        to: maskEmail(email),
+        expiresInMinutes: CODE_MINUTES,
+        resendAfterSeconds: RESEND_SECONDS,
+      });
+    },
+    { needs: 'any' },
+  ),
+};
+
+/** The partner types the code from the email. → the updated Partner (emailVerified: true). */
+const verifyEmail: Endpoint = {
+  path: `${BASE}/me/email/verify`,
+  method: 'post',
+  handler: withPartner(
+    async (req, partner) => {
+      if (partner.emailVerifiedAt) return ok(await partnerOut(req, partner));
+      if (rateLimited(`partner-email-verify:${partner.id}`, 20, 15 * 60_000))
+        return fail('rate-limited', 'Too many attempts. Please wait a few minutes.');
+      const r = await checkCode(req.payload, partner.id, 'verify', (await body(req)).code);
+      if (!r.ok) return fail('validation', codeProblem(r), { code: codeProblem(r) });
+      await markEmailVerified(req.payload, partner.id, r.email);
+      const fresh = (await req.payload.findByID({
+        collection: 'partners',
+        id: partner.id,
+        depth: 0,
+        overrideAccess: true,
+      })) as unknown as PartnerDoc;
+      return ok(await partnerOut(req, fresh));
+    },
+    { needs: 'any' },
+  ),
+};
+
+const FORGOT_MESSAGE =
+  'If this number has an account with a verified email, we have emailed it a 6-digit code. Check your inbox and spam.';
+
+/**
+ * "Forgot password?": a reset code to the account's verified email. The answer is the same
+ * whether or not the number has an account, so nobody can test which numbers are partners.
+ */
+const forgotPassword: Endpoint = {
+  path: `${BASE}/auth/forgot-password`,
+  method: 'post',
+  handler: publicRoute('forgot', 10, 60 * 60_000, async (req) => {
+    const phone = phoneCore(String((await body(req)).phone ?? ''));
+    if (!phone)
+      return fail('validation', 'Enter your 10-digit mobile number.', {
+        phone: 'Enter a 10-digit mobile number.',
+      });
+    const found = (
+      await req.payload.find({
+        collection: 'partners',
+        where: { phone: { equals: phone } } as never,
+        depth: 0,
+        limit: 1,
+        overrideAccess: true,
+      })
+    ).docs[0] as unknown as PartnerDoc | undefined;
+    if (
+      found?.email &&
+      found.emailVerifiedAt &&
+      !rateLimited(`partner-forgot-phone:${phone}`, 5, 60 * 60_000)
+    ) {
+      await sendCode(req.payload, found, String(found.email), 'reset');
+    }
+    return ok({ sent: true, message: FORGOT_MESSAGE, expiresInMinutes: CODE_MINUTES });
+  }),
+};
+
+/** The code from the email + a new password → signed in, every other phone signed out. */
+const resetPassword: Endpoint = {
+  path: `${BASE}/auth/reset-password`,
+  method: 'post',
+  handler: publicRoute('reset', 30, 15 * 60_000, async (req) => {
+    const b = await body(req);
+    const phone = phoneCore(String(b.phone ?? ''));
+    const fields: Record<string, string> = {};
+    if (!phone) fields.phone = 'Enter a 10-digit mobile number.';
+    if (!/^\d{6}$/.test(String(b.code ?? '').trim())) fields.code = 'Enter the 6-digit code.';
+    const problem = passwordProblem(b.password);
+    if (problem) fields.password = problem;
+    if (Object.keys(fields).length)
+      return fail('validation', 'Please check the highlighted fields.', fields);
+    const found = (
+      await req.payload.find({
+        collection: 'partners',
+        where: { phone: { equals: phone } } as never,
+        depth: 0,
+        limit: 1,
+        overrideAccess: true,
+      })
+    ).docs[0] as unknown as PartnerDoc | undefined;
+    const expired = 'This code has expired. Ask for a new one.';
+    if (!found) return fail('validation', expired, { code: expired });
+    const r = await checkCode(req.payload, found.id, 'reset', b.code);
+    if (!r.ok) return fail('validation', codeProblem(r), { code: codeProblem(r) });
+    const version = Number(found.sessionVersion ?? 0) + 1;
+    await req.payload.update({
+      collection: 'partners',
+      id: found.id,
+      data: {
+        passwordHash: await hashPassword(String(b.password)),
+        sessionVersion: version,
+        failedLogins: 0,
+        lockedUntil: null,
+        passwordChangedAt: new Date().toISOString(),
+      } as never,
+      overrideAccess: true,
+      context: { partnerAuth: true },
+    });
+    // They proved the address is theirs; tell it the password changed.
+    await markEmailVerified(req.payload, found.id, r.email);
+    void sendEmail({
+      to: String(found.email),
+      toName: String(found.ownerName ?? ''),
+      ...passwordChangedEmail(String(found.ownerName || 'there')),
+      tag: 'partner-password-changed',
+    });
+    await db(req).execute(
+      sql`UPDATE partners SET last_login_at = now() WHERE id = ${Number(found.id)}`,
+    );
+    const fresh = (await req.payload.findByID({
+      collection: 'partners',
+      id: found.id,
+      depth: 0,
+      overrideAccess: true,
+    })) as unknown as PartnerDoc;
+    return ok({ ...signPartnerToken(found.id, version), partner: await partnerOut(req, fresh) });
+  }),
+};
+
 export const accountEndpoints: Endpoint[] = [
   uploadPhoto,
   removePhoto,
@@ -623,6 +854,10 @@ export const accountEndpoints: Endpoint[] = [
   login,
   logout,
   changePassword,
+  sendEmailCode,
+  verifyEmail,
+  forgotPassword,
+  resetPassword,
   me,
   updateMe,
   listDocuments,

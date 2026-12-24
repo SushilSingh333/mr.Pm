@@ -6,7 +6,7 @@ import { liveCities } from '../cities.js';
 import { marketSettings, paymentsReady } from '../settings.js';
 import { ledger } from '../ledger.js';
 import { priceOf } from '../pricing.js';
-import { saveUpload } from './account.js';
+import { mimeTypes, saveUpload } from './account.js';
 import {
   BASE,
   body,
@@ -94,7 +94,11 @@ async function packagesFor(req: PayloadRequest, partner: PartnerDoc): Promise<Ro
 async function payInstructions(req: PayloadRequest, order: Row) {
   const s = await marketSettings(req.payload);
   const qr = s.qrImage as { url?: string } | number | null | undefined;
-  const qrUrl = qr && typeof qr === 'object' ? (qr.url ?? null) : null;
+  const qrRaw = qr && typeof qr === 'object' ? (qr.url ?? null) : null;
+  // Always a full public address (Cloudinary already is; a local file gets the CMS host).
+  const qrUrl = qrRaw
+    ? new URL(qrRaw, process.env.CMS_PUBLIC_URL || 'https://mrmoverpacker.com').toString()
+    : null;
   const amount = Number(order.total ?? 0);
   const upiLink = s.upiId
     ? `upi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent(s.payeeName ?? 'MrMoverPacker')}&am=${amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(String(order.orderNumber))}`
@@ -119,6 +123,8 @@ export async function orderOut(req: PayloadRequest, o: Row) {
   const extra = Number(o.extraLeads ?? 0);
   const delivered = Number(o.leadsDelivered ?? 0);
   const endsAt = iso(o.endsAt);
+  const pay = (o.payment ?? {}) as Row;
+  const proofId = idOf(pay.proof) ? Number(idOf(pay.proof)) : null;
   return {
     id: Number(o.id),
     orderNumber: String(o.orderNumber),
@@ -148,10 +154,12 @@ export async function orderOut(req: PayloadRequest, o: Row) {
         ? Math.max(0, Math.ceil((new Date(endsAt).getTime() - Date.now()) / 86400000))
         : null,
     payment: {
-      method: ((o.payment as Row)?.method as string) ?? null,
-      utr: ((o.payment as Row)?.utr as string) ?? null,
-      proofFileId: idOf((o.payment as Row)?.proof) ? Number(idOf((o.payment as Row)?.proof)) : null,
-      submittedAt: iso((o.payment as Row)?.submittedAt),
+      method: (pay.method as string) ?? null,
+      utr: (pay.utr as string) ?? null,
+      paidAmount: (pay.paidAmount as number) ?? null,
+      proofFileId: proofId,
+      proofMimeType: proofId ? ((await mimeTypes(req, [proofId])).get(proofId) ?? null) : null,
+      submittedAt: iso(pay.submittedAt),
     },
     rejectionNote: (o.rejectionNote as string) ?? null,
     createdAt: iso(o.createdAt),
@@ -329,7 +337,7 @@ const createOrder: Endpoint = {
       overrideAccess: true,
     });
     if (open.totalDocs >= 3)
-      return fail('conflict', 'You already have 3 orders waiting. Pay or cancel one first.');
+      return fail('too-many-orders', 'You already have 3 orders waiting. Pay or cancel one first.');
     const out = await packageOut(req, p);
     const order = (await req.payload.create({
       collection: 'partner-subscriptions',
@@ -445,9 +453,10 @@ const submitPayment: Endpoint = {
       if (saved instanceof Response) return saved;
       proof = saved.id;
     }
+    // Whole rupees, like every amount in the API.
     const paidAmount =
       Number.isFinite(Number(b.paidAmount)) && Number(b.paidAmount) > 0
-        ? Number(b.paidAmount)
+        ? Math.round(Number(b.paidAmount))
         : Number(o.total);
     const updated = (await req.payload.update({
       collection: 'partner-subscriptions',

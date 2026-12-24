@@ -1,11 +1,37 @@
 # MrMoverPacker Partner App — API guide
 
 **For:** the React Native (Android + iOS) developers building the partner app.
-**API version:** v1 · **Last updated:** 15 Dec 2026
+**API version:** v1 · **Last updated:** 24 Dec 2026
 
 The partner app lets a packers-and-movers business ("partner") sign up, get verified, buy a
 lead package, receive customer leads, work them, and get support. Everything the app needs
 comes from this API. There is nothing else to call.
+
+### What's new (23–24 Dec 2026)
+
+**Must do before the next release:**
+
+- **Email is required at sign-up** (`422` with `fields.email` without it). A 6-digit code is
+  emailed at once → new **Verify your email** screen (`POST /me/email/verify`, Resend:
+  `POST /me/email/send-code`). See 3.1 and 3.2.
+- New **Forgot password** screens: `POST /auth/forgot-password` → `POST /auth/reset-password`
+  (3.1).
+- New Home alert type `email`; `Partner.emailVerified`; `missingKeys` may include
+  `emailVerified`.
+
+**Added for your requests:**
+
+- `/meta.support` `{ phone, whatsapp }` (no token) and `/meta.privacyUrl` (3.12).
+- `GET /leads` returns `counts` for every tab (3.5).
+- A file type next to every file id: `mimeType`, `attachmentMimeType`, `proofMimeType`.
+- `Order.payment.paidAmount` (whole rupees).
+- Own error codes: `too-many-orders`, `too-many-tickets`, `too-many-lead-requests`,
+  `feedback-sent-today`, `closed`, `already-verified`, `email-not-sent` (1.2).
+- Feedback questions have `topic`; lead questions come only after the partner's first lead
+  (3.9).
+- `profileCompletion.missingKeys` (stable keys to translate) (3.2).
+- Profile text limits, `422` instead of a server error (3.2); any account status can edit the
+  profile; a rejected partner who re-sends documents goes back to review.
 
 ---
 
@@ -56,7 +82,7 @@ show each message under its input.
 | ---- | ------------------------------------------- | -------------------------------------------------------------------- |
 | 401  | `unauthorized`                              | Token missing/expired/revoked → delete the token, go to **Sign in**  |
 | 403  | `account-suspended`                         | Account rejected or suspended → show the message + Support           |
-| 403  | `account-pending`                           | Feature needs a verified account → show "verification pending"       |
+| 403  | `account-pending`                           | Reserved: not sent today (unverified partners can use every screen)  |
 | 403  | `forbidden`                                 | Not allowed                                                          |
 | 404  | `not-found`                                 | Item gone (e.g. a lead taken back) → go back to the list             |
 | 409  | `conflict`                                  | E.g. phone already registered, order not in the right state          |
@@ -65,6 +91,13 @@ show each message under its input.
 | 409  | `daily-minimum`                             | Pausing while a package with a daily minimum runs → show the message |
 | 409  | `payments-not-ready`                        | Payment details are not set up yet → show the message (call support) |
 | 409  | `report-window-closed` / `already-reported` | Bad-lead report not possible                                         |
+| 409  | `too-many-orders`                           | 3 orders already waiting → pay or cancel one                         |
+| 409  | `too-many-tickets`                          | 10 open tickets → wait for replies                                   |
+| 409  | `too-many-lead-requests`                    | 3 open lead requests → we will call                                  |
+| 409  | `feedback-sent-today`                       | Feedback already sent in the last 24 hours                           |
+| 409  | `closed`                                    | The ticket, complaint or lead request is closed                      |
+| 409  | `already-verified`                          | The email is already verified                                        |
+| 503  | `email-not-sent`                            | Our email service failed → "Try again in a few minutes"              |
 | 422  | `validation`                                | Show `fields` messages                                               |
 | 423  | `locked`                                    | Too many wrong passwords → show message (try in 15 min)              |
 | 429  | `rate-limited`                              | Too many requests → wait and retry                                   |
@@ -90,8 +123,9 @@ show each message under its input.
 5. Changing the password returns a **new token** (all other phones are signed out). Replace
    the stored one.
 
-There is no "forgot password" by SMS yet. The Sign-in screen should say _"Forgot password?
-Call us"_ with our support number. Staff set a new password from the CMS (Partners → the
+**Forgot password:** the Sign-in screen has _"Forgot password?"_ → `POST /auth/forgot-password`
+(a code to their **verified** email) → `POST /auth/reset-password`. Partners without a verified
+email call us (`/meta.support.phone`, no token needed). Staff set a new password from the CMS (Partners → the
 partner → New password), which also signs out every phone.
 
 ### Account status (`partner.status`)
@@ -102,10 +136,14 @@ partner → New password), which also signs out every phone.
 | `under-review` | All required documents sent; we are checking | Show "We are checking your documents"                      |
 | `verified`     | Approved                                     | Full app: can receive leads once a package is active       |
 | `suspended`    | Paused by us                                 | Show `statusMessage` + Support; leads/orders refused (403) |
-| `rejected`     | Not approved                                 | Show `statusMessage` + Support                             |
+| `rejected`     | Not approved                                 | Show `statusMessage`; they may fix the profile and re-send |
 
 Partners can buy a package before they are verified; leads only flow once **verified** and
-the package is **active**.
+the package is **active**. `pending` and `under-review` partners can use **every** endpoint (no
+`account-pending` today; `/leads` is simply empty). `suspended` and `rejected` partners get
+`403 account-suspended` from packages, orders (buy, pay, cancel) and leads; everything else
+(profile, documents, support, complaints, notifications, `/home`) still works. A `rejected`
+partner who sends all required documents again goes back to `under-review`.
 
 ---
 
@@ -128,19 +166,28 @@ the package is **active**.
 }
 ```
 
-`email`, `city` (a city id from `/meta`) and `referralCode` are optional. Password: 8+ characters.
+**`email` is required.** `city` (a city id from `/meta`) and `referralCode` are optional.
+Password: 8+ characters.
 `acceptAgreement` must be `true`: show an "I accept the partner agreement" checkbox, with the
 agreement as a link when `/meta.agreement.url` is set (it is `null` until that page is
 published). Phone may be typed with `+91`, spaces or a leading 0.
 
-→ `201` `{ "data": { "token": "...", "expiresAt": "...", "partner": Partner } }`
-→ `409 conflict` if the phone is already registered.
+→ `201` `{ "data": { "token": "...", "expiresAt": "...", "partner": Partner, "emailCodeSent": true } }`
+→ `409 conflict` if the phone is already registered (`fields.phone`).
+
+**After sign-up, show "Verify your email":** we have just emailed a 6-digit code to their
+address (`emailCodeSent`; `false` only if our email service failed: offer **Resend code**).
+They type it → `POST /me/email/verify`. They may skip it and verify later from Home (the
+`email` alert) or Profile, but without a verified email they cannot reset a forgotten password
+themselves.
 → `422` with `fields.referralCode` if the code does not exist (ask them to check it or leave it
 empty). Show the referral code box only when `/meta.features.referrals` is `true`.
 
 #### `GET /auth/referral-code/:code` (no token)
 
 Check a referral code while it is typed on the sign-up screen (any case, spaces ignored).
+Codes are always **8 characters: `MP` + 6** from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no 0/O,
+1/I/L). Check once 8 characters are typed.
 
 → `200` `{ "data": { "valid": true, "businessName": "Shree Packers & Movers" } }` → show
 "Referred by Shree Packers & Movers". → `404 not-found` → "This code is not valid".
@@ -173,6 +220,31 @@ Both optional. Send this phone's push token so it stops receiving this partner's
 → `200` `{ "data": { "token", "expiresAt", "passwordChanged": true } }` — store the new token.
 Wrong current password → `422` with `fields.currentPassword`.
 
+#### `POST /auth/forgot-password` (no token) — "Forgot password?"
+
+```json
+{ "phone": "9876543210" }
+```
+
+→ `200` `{ "data": { "sent": true, "message": "If this number has an account with a verified email, we have emailed it a 6-digit code. Check your inbox and spam.", "expiresInMinutes": 15 } }`
+
+The answer is **the same for every number** (so nobody can test who is a partner). The code
+only goes to a **verified** email. Show the message, then the "Enter code + new password"
+screen, with a line: "No email? Call us" (`/meta.support.phone`).
+
+#### `POST /auth/reset-password` (no token)
+
+```json
+{ "phone": "9876543210", "code": "482913", "password": "new-password" }
+```
+
+→ `200` `{ "data": { "token", "expiresAt", "partner": Partner } }` — they are **signed in**
+(store the token). Every other phone is signed out, a locked account is unlocked, and we email
+them "Your password was changed".
+→ `422`: `fields.code` ("Wrong code. 4 tries left." / "Too many wrong tries. Ask for a new
+code." / "This code has expired. Ask for a new one."), `fields.password`, `fields.phone`.
+A code works once, for 15 minutes, 5 tries.
+
 ---
 
 ### 3.2 Profile & documents
@@ -186,6 +258,7 @@ Wrong current password → `422` with `fields.currentPassword`.
   "ownerName": "Ramesh Kumar",
   "phone": "9876543210",
   "email": "ramesh@example.com",
+  "emailVerified": true,
   "address": "Sector 62, Noida",
   "city": { "id": 12, "name": "Noida" },
   "serviceCities": [{ "id": 12, "name": "Noida" }],
@@ -202,14 +275,21 @@ Wrong current password → `422` with `fields.currentPassword`.
   "dailyLeadMin": 5,
   "canPause": false,
   "relationshipManager": { "name": "Sanjay Kumar", "phone": "9xxxxxxxxx", "email": "..." },
-  "profileCompletion": { "percent": 80, "missing": ["Email", "GST certificate"] },
-  "photo": { "fileId": 88 },
+  "profileCompletion": {
+    "percent": 80,
+    "missing": ["Email", "PAN card"],
+    "missingKeys": ["email", "pan"]
+  },
+  "photo": { "fileId": 88, "mimeType": "image/jpeg" },
   "createdAt": "2026-12-15T07:00:00.000Z"
 }
 ```
 
-`profileCompletion` drives the progress ring on Profile. `relationshipManager` may be `null`.
-`photo` is `null` until they add one; show initials then.
+`profileCompletion` drives the progress ring on Profile. `missing` is English text;
+**`missingKeys` are stable keys to translate**: the profile fields `businessName`, `ownerName`,
+`email`, `emailVerified`, `address`, `city`, `serviceCities`, `moveKinds`, and the required document kinds
+`aadhaar`, `pan`, `bank-proof`. `relationshipManager` may be `null`. `photo` is `null` until
+they add one; show initials then.
 
 #### `PATCH /me`
 
@@ -217,6 +297,16 @@ Send only what changed. Editable: `businessName`, `ownerName`, `email`, `address
 `gstNumber`, `panNumber`, `yearsInBusiness`, `teamSize`, `city` (id), `serviceCities` (array
 of city ids), `moveKinds` (array of values from `/meta.moveKinds`), `paused` (boolean: stop
 new leads, e.g. on holiday), `dailyLeadCap` (number or `null`).
+
+**Email:** it cannot be removed (`422` with `fields.email`). Changing it makes
+`emailVerified` `false` and **emails a code to the new address straight away**: show the
+"Verify your email" screen. A code only works for the address it was sent to, so a code sent
+to an earlier address stops working.
+
+Longest text accepted (also at sign-up): `businessName` 100, `ownerName` 100, `email` 254,
+`address` 500, `about` 1000, `gstNumber` 20, `panNumber` 20 characters. Longer → `422` with
+the field in `fields`. Any account status may edit the profile (a `rejected` partner fixes what
+we asked for, then sends documents again).
 
 **`serviceCities` and `moveKinds` decide which packages the app offers them** (the leads
 themselves follow the packages they buy). Ask for them during onboarding. → `200` updated `Partner`.
@@ -231,6 +321,23 @@ package's minimum, added up, never more than the leads left; `0` = none). While 
 - Only our team can pause them (from the CMS). When a package with a minimum is approved,
   paused leads are switched back on (they get an `account` push).
 
+#### `POST /me/email/verify`
+
+```json
+{ "code": "482913" }
+```
+
+→ `200` updated `Partner` (`emailVerified: true`). `422` with `fields.code`: "Wrong code. 4 tries
+left." / "Too many wrong tries. Ask for a new code." / "This code has expired. Ask for a new
+one." A code works for 15 minutes, 5 tries.
+
+#### `POST /me/email/send-code` — "Resend code"
+
+No body. → `200` `{ "data": { "sent": true, "to": "ra****@gmail.com", "expiresInMinutes": 15, "resendAfterSeconds": 60 } }`.
+A new code replaces the old one. `429 rate-limited` within 60 seconds of the last code (show a
+60-second countdown on the button), `409 already-verified`, `422` with `fields.email` when they
+have no email, `503 email-not-sent` if our email service failed (try again later).
+
 #### `GET /me/documents`
 
 ```json
@@ -244,6 +351,7 @@ package's minimum, added up, never more than the leads left; `0` = none). While 
         "status": "approved",
         "reviewNote": null,
         "fileId": 31,
+        "mimeType": "image/jpeg",
         "uploadedAt": "..."
       },
       {
@@ -253,6 +361,7 @@ package's minimum, added up, never more than the leads left; `0` = none). While 
         "status": "rejected",
         "reviewNote": "Photo is blurred",
         "fileId": 32,
+        "mimeType": "application/pdf",
         "uploadedAt": "..."
       },
       {
@@ -262,6 +371,7 @@ package's minimum, added up, never more than the leads left; `0` = none). While 
         "status": "missing",
         "reviewNote": null,
         "fileId": null,
+        "mimeType": null,
         "uploadedAt": null
       }
     ],
@@ -294,12 +404,18 @@ await fetch(`${API}/me/documents`, {
 ```
 
 → `201` `{ "data": { "fileId", "documents", "allRequiredSubmitted" } }`. When all required
-documents are in, the account moves to `under-review` automatically.
+documents are in, the account moves to `under-review` automatically (also from `rejected`:
+sending documents again asks us to review again).
+
+**File types.** Every file id comes with its type, so the app knows whether to show an image
+or a PDF: `mimeType` next to `fileId`, `attachmentMimeType` next to `attachmentFileId`,
+`proofMimeType` next to `proofFileId` (e.g. `image/jpeg`, `image/png`, `application/pdf`).
 
 #### `POST /me/photo` (multipart) — profile photo
 
 Form field `file`: a photo (JPG, PNG, WEBP, HEIC; max 8 MB; no PDF). Replaces any earlier
-photo. → `201` updated `Partner` (with `photo.fileId`). Crop it square in the app before sending.
+photo (the old file is deleted). → `201` updated `Partner`. **Every new photo gets a new
+`photo.fileId`**, so caching images by URL is safe. Crop it square in the app before sending.
 
 #### `DELETE /me/photo`
 
@@ -351,12 +467,16 @@ Use it to show the profile photo, a document thumbnail, or a payment screenshot.
 }
 ```
 
-`leads.today` = leads received today (IST); `leads.todayMinimum` = what their packages promise
-a day (0 = none). Show "Today: 3 of at least 5" when it is above 0.
+`leads.new` = leads in stage `new` (not called or updated yet; opening a lead does not change
+its stage). `leads.today` = leads received today (IST); `leads.todayMinimum` = what their
+packages promise a day (0 = none). Show "Today: 3 of at least 5" when it is above 0.
 
-`packages` = active (and used-up) packages, soonest ending first. `alerts[].type`:
-Orders waiting for payment are not in `alerts`; use `pendingOrders` for that card. `complaint` (always first: open Complaints), `documents`, `review`, `account`, `profile`,
-`package`, `package-ending`, `payment`, `paused` — use it to pick an icon and where tapping goes.
+`packages` = active (and used-up) packages, soonest ending first. `alerts[].type` (final list):
+`complaint` (always first: open Complaints), `documents`, `review`, `account`, `profile`,
+`email` (add or verify their email: open the "Verify your email" screen), `package`,
+`package-ending`, `paused` — use it to pick an icon and where tapping goes. Treat
+an unknown type as a plain message. Orders waiting for payment are not in `alerts`; use
+`pendingOrders` for that card.
 
 ---
 
@@ -462,8 +582,11 @@ Refusals:
 - `422 validation`: what was picked is wrong, e.g. more cities than `maxCities`
   (`fields.cities`: "This package covers up to 3 cities. Pick which ones.").
 
+In `service-area-required` and `validation`, the `fields` keys are **`cities`** and
+**`moveKinds`** (never `serviceCities`).
+
 → `201` `Order` (below; its `cities` and `moveKinds` are what they picked). At most 3 orders
-can be waiting (unpaid or payment being checked) at a time (`409 conflict`).
+can be waiting (unpaid or payment being checked) at a time (`409 too-many-orders`).
 
 #### `GET /orders?status=active,exhausted&page=1` → `Order[]`
 
@@ -491,7 +614,14 @@ can be waiting (unpaid or payment being checked) at a time (`409 conflict`).
   "startsAt": "2026-12-15T09:00:00.000Z",
   "endsAt": "2027-02-13T09:00:00.000Z",
   "daysLeft": 60,
-  "payment": { "method": "upi", "utr": "412345678901", "proofFileId": 77, "submittedAt": "..." },
+  "payment": {
+    "method": "upi",
+    "utr": "412345678901",
+    "paidAmount": 7080,
+    "proofFileId": 77,
+    "proofMimeType": "image/jpeg",
+    "submittedAt": "..."
+  },
   "rejectionNote": null,
   "createdAt": "...",
   "payWith": {
@@ -508,7 +638,8 @@ can be waiting (unpaid or payment being checked) at a time (`409 conflict`).
 ```
 
 `payWith` is only present while the order is `awaiting-payment` or `rejected`.
-`leads.left` = what the partner can still receive. A credited bad lead adds one back.
+`payWith.qrImageUrl` is a **full public URL** (no token needed). `leads.left` = what the
+partner can still receive. A credited bad lead adds one back.
 
 **Order `status`:** `awaiting-payment` → `payment-submitted` → `active` → `exhausted` (all
 leads used) / `expired` (past `endsAt`). Also `rejected` (payment not confirmed; show
@@ -519,7 +650,8 @@ a few days.
 
 Fields: `file` (screenshot, optional but strongly encouraged) and in `_payload` (or the URL):
 `utr` (required, 6–40 characters, the bank/UPI reference), `method` (`upi` | `bank-transfer` |
-`cash` | `other`, default `upi`), `paidAmount` (optional, defaults to the order total).
+`cash` | `other`, default `upi`), `paidAmount` (optional, **whole rupees**, rounded if not;
+defaults to the order total).
 Without a screenshot a plain JSON body works too.
 
 ```ts
@@ -571,6 +703,30 @@ All parameters optional:
 
 Show unviewed leads in bold. Newest first.
 
+The list response also has **`counts`** for every tab, for the same `q` and `due` (whatever
+`stage` is open): `all` plus one per stage. Add stages up for a tab that covers several
+(Follow-up = `follow-up` + `scheduled`).
+
+```json
+{
+  "data": [LeadSummary],
+  "page": 1,
+  "limit": 20,
+  "total": 4,
+  "counts": {
+    "all": 23,
+    "new": 4,
+    "contacted": 3,
+    "not-reachable": 1,
+    "follow-up": 5,
+    "quoted": 3,
+    "scheduled": 1,
+    "won": 4,
+    "lost": 2
+  }
+}
+```
+
 #### `GET /leads/:id` → `LeadDetail` (marks it viewed)
 
 ```json
@@ -586,6 +742,7 @@ Show unviewed leads in bold. Newest first.
   "sharedWithPartners": 2,
   "lostReason": null,
   "notes": [{ "body": "Call after 6 pm", "at": "..." }],
+  "...": "notes come OLDEST first: reverse them to show the newest on top",
   "contact": { "count": 1, "firstAt": "..." },
   "badLead": null,
   "canReportUntil": "2026-12-17T08:31:02.000Z"
@@ -607,6 +764,12 @@ Show unviewed leads in bold. Newest first.
 Rules (else `422` with `fields`): `follow-up` and `scheduled` need `dueAt`; `quoted` needs
 `quoteAmount`; `lost` needs `lostReason`. → `200` `LeadDetail`.
 
+- **Any stage can follow any stage**, including reopening a `won` or `lost` lead (partners fix
+  mistakes).
+- **`dueAt` is kept** when the lead moves to a stage without a date (send `dueAt: null` to
+  clear it). It only counts for "due today" in `follow-up`, `scheduled` and `quoted`.
+- `quoteAmount`: whole rupees, more than 0.
+
 **Stages:** `new` · `contacted` · `not-reachable` · `follow-up` · `quoted` · `scheduled` (survey/move) · `won` · `lost`.
 
 #### `POST /leads/:id/contact` — call this when the partner taps Call or WhatsApp
@@ -626,6 +789,8 @@ credit automatically. Then open the dialler (`tel:`) or WhatsApp (`https://wa.me
 { "body": "Customer wants Sunday morning" }
 ```
 
+Up to 2000 characters. → `201` `LeadDetail`.
+
 #### `POST /leads/:id/report` — "Report a problem with this lead"
 
 ```json
@@ -633,7 +798,8 @@ credit automatically. Then open the dialler (`tel:`) or WhatsApp (`https://wa.me
 ```
 
 `reason` from `/meta.badLeadReasons`. `note` (5+ characters) is required except for
-`wrong-number` and `duplicate`. Allowed once per lead, within `badLeadReportHours` (default 48) of receiving it.
+`wrong-number` and `duplicate`; for those two any note is accepted, even a short one. Notes
+over 1000 characters are cut to 1000. Allowed once per lead, within `badLeadReportHours` (default 48) of receiving it.
 Clear cases are **credited at once** (the lead goes back to the package): a duplicate of a
 customer they already got, or a wrong number after 3 counted call attempts — within the
 package's bad-lead allowance (`badLeadAllowancePct`). Everything else is reviewed by our team
@@ -761,7 +927,7 @@ Show a dot when `lastFromStaff` is true (a reply is waiting).
 
 → `201` `Ticket`. Subject 3–150 characters, message 5–4000. `relatedOrderId` / `relatedLeadId`
 are optional (open the ticket from an order or lead screen and pass it). At most 10 open
-tickets per partner.
+tickets per partner (`409 too-many-tickets`). Replies: 1–4000 characters.
 
 #### `GET /tickets/:id` → `Ticket`
 
@@ -776,6 +942,7 @@ tickets per partner.
       "authorName": null,
       "body": "I paid at 2 pm...",
       "attachmentFileId": null,
+      "attachmentMimeType": null,
       "at": "..."
     },
     {
@@ -783,6 +950,7 @@ tickets per partner.
       "authorName": "Sanjay Kumar",
       "body": "Received, approving now.",
       "attachmentFileId": null,
+      "attachmentMimeType": null,
       "at": "..."
     }
   ]
@@ -798,8 +966,8 @@ tickets per partner.
 → `201` `Ticket`. Replying to a `resolved` or `waiting-on-partner` ticket re-opens it.
 
 Ticket statuses: `open` · `in-progress` · `waiting-on-partner` · `resolved` · `closed`
-(closed: `409`, start a new ticket). Attachments in tickets come only from our staff for now
-(`attachmentFileId`, download with `GET /files/:id`).
+(closed: `409 closed`, start a new ticket). Attachments in tickets come only from our staff for
+now (`attachmentFileId` + `attachmentMimeType`, download with `GET /files/:id`).
 
 ---
 
@@ -837,7 +1005,8 @@ team then closes it as **Resolved** or **Not upheld** with an outcome the partne
 }
 ```
 
-`status` filter optional. Statuses: `open` (waiting for the partner: highlight it, show
+`status` filter optional, comma-separated (the **Closed** tab: `?status=resolved,dismissed`;
+an unknown status matches nothing). Statuses: `open` (waiting for the partner: highlight it, show
 `replyBy` as a deadline) · `partner-replied` · `resolved` · `dismissed` ("Not upheld").
 `leadId` (may be `null`) opens the lead with `GET /leads/:id`. Use `needsReply` for a badge.
 
@@ -853,6 +1022,7 @@ team then closes it as **Resolved** or **Not upheld** with an outcome the partne
       "authorName": null,
       "body": "Our truck was stuck...",
       "attachmentFileId": 120,
+      "attachmentMimeType": "image/jpeg",
       "at": "..."
     },
     {
@@ -860,6 +1030,7 @@ team then closes it as **Resolved** or **Not upheld** with an outcome the partne
       "authorName": "Sanjay Kumar",
       "body": "Did you call the customer?",
       "attachmentFileId": null,
+      "attachmentMimeType": null,
       "at": "..."
     }
   ],
@@ -877,7 +1048,7 @@ team then closes it as **Resolved** or **Not upheld** with an outcome the partne
 ```
 
 5–4000 characters. To add a photo (e.g. proof), send multipart: `file` + `_payload` =
-`{"body":"..."}`. → `201` `Complaint` (status `partner-replied`). Closed → `409`.
+`{"body":"..."}`. → `201` `Complaint` (status `partner-replied`). Closed → `409 closed`.
 
 ---
 
@@ -894,13 +1065,15 @@ team then closes it as **Resolved** or **Not upheld** with an outcome the partne
         "id": "6760a1...",
         "question": "Are the lead details correct and genuine?",
         "type": "yes-no",
-        "required": true
+        "required": true,
+        "topic": "leads"
       },
       {
         "id": "6760a2...",
         "question": "What should we improve?",
         "type": "text",
-        "required": false
+        "required": false,
+        "topic": "app"
       }
     ],
     "commentLabel": "Anything else you want to tell us?",
@@ -913,6 +1086,11 @@ team then closes it as **Resolved** or **Not upheld** with an outcome the partne
 Our team edits the questions in the CMS, so build the form from this list. `type`: `yes-no`
 (two buttons), `rating` (1–5 stars) or `text`. When `canSend` is `false` (sent in the last 24
 hours) show "Thanks, you sent feedback on <lastSentAt>".
+
+**Questions about leads wait for the first lead.** `topic` is `leads` for questions about leads,
+customers or quotes, else `app`. A partner who has never had a lead gets **only the `app`
+questions** (the server leaves the others out and does not require them), so the app just
+shows what comes back.
 
 #### `POST /feedback`
 
@@ -928,7 +1106,7 @@ hours) show "Thanks, you sent feedback on <lastSentAt>".
 
 `rating` 1–5 is required; `answers` is keyed by question `id` (`"yes"`/`"no"`, a number 1–5,
 or text). Missing required answers → `422` with `fields["answers.<id>"]`. → `201`
-`{ "data": { "thanks": true, "message": "..." } }`. Once a day → `409`.
+`{ "data": { "thanks": true, "message": "..." } }`. Once a day → `409 feedback-sent-today`.
 
 ---
 
@@ -1001,7 +1179,8 @@ Their requests also tell us where partners want leads.
 ```
 
 `cities` (1–10 city ids from `/meta.cities`) is required; `moveKinds`, `leadsPerWeek` (1–1000)
-and `note` (up to 1000 characters, else `422`) are optional. At most 3 open requests → `409`.
+and `note` (up to 1000 characters, else `422`) are optional. At most 3 open requests →
+`409 too-many-lead-requests`.
 
 → `201`
 
@@ -1032,7 +1211,8 @@ partner"). `reply` is our team's answer (a `lead-request` push arrives when we r
 
 #### `POST /lead-requests/:id/cancel`
 
-The partner withdraws a request they no longer need (only `new` or `in-touch`; otherwise `409`).
+The partner withdraws a request they no longer need (only `new` or `in-touch`; otherwise
+`409 closed`).
 → `200` the request with `status: "cancelled"`. Our team closes requests as `done`.
 
 ---
@@ -1060,6 +1240,8 @@ Everything for dropdowns and labels — **fetch at start-up and cache**, don't h
     "minAppVersion": "1.0.0",
     "allCities": [{ "id": 31, "name": "Agra" }, ...],
     "agreement": { "version": "2026-12-15", "url": null, "text": "Partner agreement…" },
+    "support": { "phone": "+91 80903 43030", "whatsapp": "+91 80903 43030" },
+    "privacyUrl": "https://mrmoverpacker.com/privacy",
     "complaintCategories": [{ "value": "no-show", "label": "Did not turn up" }, ...],
     "complaintStatuses": [...],
     "features": { "referrals": false, "feedback": true, "complaints": true, "payments": true }
@@ -1075,6 +1257,23 @@ the business city, service cities and package picks. `allCities` = every city we
 a blank line = new paragraph). Show it in a sheet when the partner taps "partner agreement" at
 sign-up (`url` is an optional web page with the same text).
 
+**Support and privacy:** `support.phone` / `support.whatsapp` are the same numbers as
+`GET /support`, available before sign-in ("Forgot password? Call us"); either may be `null`.
+`privacyUrl` is our privacy policy page (Profile → Privacy policy).
+
+**Buying:** `features.payments` is `false` until our payment details (UPI ID, QR code or bank
+details) are set in the CMS. Then show "Buying in the app opens soon" with a Call button instead
+of Buy now. If /meta was stale and the partner taps Buy anyway, `POST /orders` answers
+`409 payments-not-ready` with a message that includes our phone number; show it the same way.
+
+**Fixed lists (for Hindi labels):** `ticketCategories`: `package`, `payment`, `lead-quality`,
+`app`, `account`, `documents`, `other`. `complaintCategories`: `no-show`, `late`, `damage`,
+`overcharging`, `advance-no-service`, `behaviour`, `other`. New values are only added with a
+note to the app team; show the server's `label` for any value the app does not know.
+
+**Language:** server texts (`message`, `fields`, notifications, labels) are in English. In
+Hindi, show the app's own text by `error.code`, by field name, and by notification `type`.
+
 If the app's version is below `minAppVersion`, show a "please update" screen. `features` says
 which optional menu items to show (Refer a friend is switched on by our team in the CMS).
 
@@ -1082,26 +1281,28 @@ which optional menu items to show (Refer a friend is switched on by our team in 
 
 ## 4. Suggested screens → endpoints
 
-| Screen                                      | Calls                                                                                                              |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Splash                                      | `GET /meta`; if token: `GET /home` (401 → Sign in)                                                                 |
-| Sign up / Sign in                           | `POST /auth/signup`, `POST /auth/login`, then `POST /devices`                                                      |
-| Onboarding: business, cities, kinds of move | `PATCH /me`                                                                                                        |
-| Documents (KYC)                             | `GET /me/documents`, `POST /me/documents`                                                                          |
-| Home                                        | `GET /home`                                                                                                        |
-| Packages                                    | `GET /packages` → pick cities + kinds → `POST /orders`                                                             |
-| Pay                                         | Order `payWith` → `POST /orders/:id/payment`                                                                       |
-| My packages / orders                        | `GET /orders`, `GET /orders/:id`                                                                                   |
-| Leads (tabs, search)                        | `GET /leads`                                                                                                       |
-| Lead detail                                 | `GET /leads/:id`, `POST /leads/:id/contact`, `PATCH /leads/:id`, `POST /leads/:id/notes`, `POST /leads/:id/report` |
-| Notifications                               | `GET /notifications`, `POST /notifications/read`                                                                   |
-| Profile / settings                          | `GET /me`, `PATCH /me` (pause leads, daily cap), `POST /auth/password`, `POST /auth/logout`                        |
-| Help & support                              | `GET /support`, `GET/POST /tickets`, `GET /tickets/:id`, `POST /tickets/:id/messages`                              |
-| Profile photo                               | `POST /me/photo`, `DELETE /me/photo`, `GET /files/:id`                                                             |
-| Customer complaints                         | `GET /complaints`, `GET /complaints/:id`, `POST /complaints/:id/reply`                                             |
-| App feedback                                | `GET /feedback/form`, `POST /feedback`                                                                             |
-| Refer a friend                              | `GET /referrals`; sign-up: `GET /auth/referral-code/:code`                                                         |
-| Ask for more leads                          | `POST /lead-requests`, `GET /lead-requests`, `POST /lead-requests/:id/cancel`                                      |
+| Screen                                       | Calls                                                                                                              |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Splash                                       | `GET /meta`; if token: `GET /home` (401 → Sign in)                                                                 |
+| Sign up / Sign in                            | `POST /auth/signup`, `POST /auth/login`, then `POST /devices`                                                      |
+| Verify your email (after sign-up, from Home) | `POST /me/email/verify`, Resend: `POST /me/email/send-code`                                                        |
+| Forgot password                              | `POST /auth/forgot-password`, then `POST /auth/reset-password`                                                     |
+| Onboarding: business, cities, kinds of move  | `PATCH /me`                                                                                                        |
+| Documents (KYC)                              | `GET /me/documents`, `POST /me/documents`                                                                          |
+| Home                                         | `GET /home`                                                                                                        |
+| Packages                                     | `GET /packages` → pick cities + kinds → `POST /orders`                                                             |
+| Pay                                          | Order `payWith` → `POST /orders/:id/payment`                                                                       |
+| My packages / orders                         | `GET /orders`, `GET /orders/:id`                                                                                   |
+| Leads (tabs, search)                         | `GET /leads`                                                                                                       |
+| Lead detail                                  | `GET /leads/:id`, `POST /leads/:id/contact`, `PATCH /leads/:id`, `POST /leads/:id/notes`, `POST /leads/:id/report` |
+| Notifications                                | `GET /notifications`, `POST /notifications/read`                                                                   |
+| Profile / settings                           | `GET /me`, `PATCH /me` (pause leads, daily cap), `POST /auth/password`, `POST /auth/logout`                        |
+| Help & support                               | `GET /support`, `GET/POST /tickets`, `GET /tickets/:id`, `POST /tickets/:id/messages`                              |
+| Profile photo                                | `POST /me/photo`, `DELETE /me/photo`, `GET /files/:id`                                                             |
+| Customer complaints                          | `GET /complaints`, `GET /complaints/:id`, `POST /complaints/:id/reply`                                             |
+| App feedback                                 | `GET /feedback/form`, `POST /feedback`                                                                             |
+| Refer a friend                               | `GET /referrals`; sign-up: `GET /auth/referral-code/:code`                                                         |
+| Ask for more leads                           | `POST /lead-requests`, `GET /lead-requests`, `POST /lead-requests/:id/cancel`                                      |
 
 **Not in this app (agreed):** banner ads, website builder, rider/tempo recruitment, ad banners
 on Home, help videos, a "live leads" ticker.
@@ -1154,6 +1355,8 @@ export interface Partner {
   ownerName: string;
   phone: string;
   email: string | null;
+  /** Verified by a code we emailed; needed for "Forgot password?". */
+  emailVerified: boolean;
   address: string | null;
   city: City | null;
   serviceCities: City[];
@@ -1170,8 +1373,9 @@ export interface Partner {
   dailyLeadMin: number;
   canPause: boolean;
   relationshipManager: { name: string; phone: string | null; email: string | null } | null;
-  profileCompletion: { percent: number; missing: string[] };
-  photo: { fileId: number } | null;
+  /** `missing` is English text; translate `missingKeys` (profile fields / document kinds). */
+  profileCompletion: { percent: number; missing: string[]; missingKeys: string[] };
+  photo: { fileId: number; mimeType: string | null } | null;
   createdAt: string;
 }
 
@@ -1228,7 +1432,9 @@ export interface Order {
   payment: {
     method: string | null;
     utr: string | null;
+    paidAmount: number | null;
     proofFileId: number | null;
+    proofMimeType: string | null;
     submittedAt: string | null;
   };
   rejectionNote: string | null;
@@ -1286,6 +1492,15 @@ export interface LeadDetail extends LeadSummary {
   canReportUntil: string | null;
 }
 
+/** `GET /leads`: the page, plus every tab's count (`all` and one per stage). */
+export interface LeadList {
+  data: LeadSummary[];
+  page: number;
+  limit: number;
+  total: number;
+  counts: { all: number } & Record<LeadStage, number>;
+}
+
 export interface AppNotification {
   id: number;
   type: NotificationType;
@@ -1323,6 +1538,7 @@ export interface Complaint extends ComplaintSummary {
     authorName: string | null;
     body: string;
     attachmentFileId: number | null;
+    attachmentMimeType: string | null;
     at: string;
   }[];
   resolution: string | null;
@@ -1339,6 +1555,8 @@ export interface FeedbackForm {
     question: string;
     type: 'yes-no' | 'rating' | 'text';
     required: boolean;
+    /** `leads` questions only come once the partner has had a lead. */
+    topic: 'leads' | 'app';
   }[];
 }
 
@@ -1423,6 +1641,20 @@ export const login = async (phone: string, password: string) => {
   await saveToken(data.token);
   return data.partner;
 };
+export const verifyEmail = (code: string) =>
+  call<{ data: Partner }>('POST', '/me/email/verify', { code }).then((r) => r.data);
+export const resendEmailCode = () => call('POST', '/me/email/send-code');
+export const forgotPassword = (phone: string) =>
+  call<{ data: { sent: true; message: string } }>('POST', '/auth/forgot-password', { phone });
+export const resetPassword = async (phone: string, code: string, password: string) => {
+  const { data } = await call<{ data: Session & { partner: Partner } }>(
+    'POST',
+    '/auth/reset-password',
+    { phone, code, password },
+  );
+  await saveToken(data.token); // they are signed in
+  return data.partner;
+};
 export const leads = (q = '') => call<Paged<LeadSummary>>('GET', `/leads${q}`);
 export const lead = (id: number) =>
   call<{ data: LeadDetail }>('GET', `/leads/${id}`).then((r) => r.data);
@@ -1430,9 +1662,11 @@ export const lead = (id: number) =>
 
 ## 6. Testing
 
-- Ask the backend team for a **staging/local URL** and a test partner. Staff verify
-  partners, approve payments and can give a test lead by hand from the CMS
-  (Partners → Leads given to partners → Create).
+- There is no separate staging server: test against `https://mrmoverpacker.com/api/partner/v1`
+  with the **test partner account** only (ask Sushil). Our team verifies partners, approves
+  payments, sells packages by hand and gives TEST leads from the CMS **Partner desk**
+  ("Sell a package", "Give a lead").
+- Emails (verification and reset codes) are real: use a mailbox you can read.
 - Every flow in this guide is covered by the backend's end-to-end test
   (`apps/cms/src/scripts/verify-partner-api.ts`), which is also a working example of each
   call.

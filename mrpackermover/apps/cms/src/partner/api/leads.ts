@@ -128,8 +128,6 @@ const listLeads: Endpoint = {
   handler: withPartner(async (req, partner) => {
     const { page, limit } = paging(req);
     const where: Row[] = [{ partner: { equals: partner.id } }, { status: { equals: 'active' } }];
-    const stage = query(req, 'stage');
-    if (stage) where.push({ stage: { in: stage.split(',').filter((s) => STAGES.has(s)) } });
     if (query(req, 'due') === 'today') {
       const end = new Date();
       end.setUTCHours(18, 29, 59, 999); // end of today in IST
@@ -151,6 +149,29 @@ const listLeads: Endpoint = {
         ],
       });
     }
+    // Every tab's count, for the same search and "due today" (the stage filter aside).
+    const stagesOf = (
+      await req.payload.find({
+        collection: 'lead-allocations',
+        where: { and: where } as never,
+        select: { stage: true } as never,
+        depth: 0,
+        pagination: false,
+        overrideAccess: true,
+      })
+    ).docs as unknown as Row[];
+    const counts: Record<string, number> = { all: stagesOf.length };
+    for (const st of ALLOCATION_STAGES) counts[st.value] = 0;
+    for (const r of stagesOf) {
+      const k = String(r.stage ?? 'new');
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    const stage = query(req, 'stage');
+    if (stage) {
+      const known = stage.split(',').filter((v) => STAGES.has(v));
+      // Unknown stages match nothing.
+      where.push(known.length ? { stage: { in: known } } : { id: { equals: -1 } });
+    }
     const res = await req.payload.find({
       collection: 'lead-allocations',
       where: { and: where } as never,
@@ -163,7 +184,7 @@ const listLeads: Endpoint = {
     return ok(
       await Promise.all((res.docs as unknown as Row[]).map((a) => leadOut(req, a, false))),
       200,
-      { page, limit, total: res.totalDocs },
+      { page, limit, total: res.totalDocs, counts },
     );
   }),
 };

@@ -425,6 +425,7 @@ try {
       ownerName: 'Alert Owner',
       phone: PARTNER_PHONE,
       password: 'Partner!2026x',
+      email: 'alert-partner@example.test',
       acceptAgreement: true,
     }),
   });

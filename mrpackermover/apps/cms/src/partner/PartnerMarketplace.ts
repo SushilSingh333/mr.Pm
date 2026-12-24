@@ -356,7 +356,7 @@ export const PartnerMarketplace: GlobalConfig = {
               labels: { singular: 'Question', plural: 'Questions' },
               admin: {
                 description:
-                  'Shown in this order. Changing a question does not change answers already sent.',
+                  'Shown in this order. Questions that mention leads, customers or quotes are asked only after the partner’s first lead. Changing a question does not change answers already sent.',
               },
               defaultValue: FEEDBACK_QUESTIONS_DEFAULT.map(({ question, type, required }) => ({
                 question,

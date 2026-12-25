@@ -20,7 +20,10 @@ import type { Payload } from 'payload';
  *
  * Local or intercity: the measured road distance when the form gave one (the website's
  * price checker uses 40 km as the line), else the straight-line distance between the two
- * matched places (cities or localities), else whether the two cities differ.
+ * matched places (cities or localities), else whether the two cities differ. A destination
+ * the customer typed but we have no record of ("Ballia") is another town: intercity. No
+ * destination at all is taken as a move within the city. (When saving a lead, the road
+ * distance from Google Maps comes first: fields/lead-classification.ts.)
  */
 
 export const MOVE_KINDS = [
@@ -187,6 +190,8 @@ export function moveKindOf(input: {
   distanceKm?: number | null;
   pickup?: { cityId: string | number; place: Place } | null;
   drop?: { cityId: string | number; place: Place } | null;
+  /** The customer typed a destination (even one we could not match). */
+  dropGiven?: boolean;
 }): MoveKind {
   const s = (input.service ?? '').toLowerCase();
   if (/international|abroad|overseas/.test(s)) return 'international';
@@ -200,7 +205,9 @@ export function moveKindOf(input: {
   }
   // A pickup we have no record of, going to a city we do: almost always from another town.
   if (!pickup) return drop ? 'intercity-household' : 'other';
-  if (!drop) return 'local-household';
+  // A destination we have no record of: our places cover every city and locality we serve,
+  // so it is almost always another town (Hisar to Ballia). None given: within the city.
+  if (!drop) return input.dropGiven ? 'intercity-household' : 'local-household';
   if (String(pickup.cityId) === String(drop.cityId)) return 'local-household';
   const straight = kmBetween(pickup.place, drop.place);
   // Roads run ~1.3x the straight line; the same 40 km line as the website.
@@ -214,6 +221,12 @@ export interface Classification {
   dropCity: string | number | null;
   moveKind: MoveKind;
 }
+
+/** A real destination, not left empty or filled with "NA", "same", "-". */
+export const destinationGiven = (text?: string | null): boolean => {
+  const t = String(text ?? '').trim();
+  return t.length >= 3 && !/^(n\/?a|none|same|same city|local|nil|-+|\.+)$/i.test(t);
+};
 
 /** Classify one lead against an index (pure). */
 export function classify(
@@ -230,7 +243,13 @@ export function classify(
   return {
     pickupCity: pickup?.cityId ?? null,
     dropCity: drop?.cityId ?? null,
-    moveKind: moveKindOf({ service: lead.service, distanceKm: lead.distanceKm, pickup, drop }),
+    moveKind: moveKindOf({
+      service: lead.service,
+      distanceKm: lead.distanceKm,
+      pickup,
+      drop,
+      dropGiven: destinationGiven(lead.dropLocation),
+    }),
   };
 }
 

@@ -1839,7 +1839,7 @@ try {
     const before = await setupChecklist(payload);
     check(
       'the desk checklist shows what is set up (payment details done)',
-      before.find((x) => x.key === 'payments')?.done === true && before.length === 6,
+      before.find((x) => x.key === 'payments')?.done === true && before.length === 7,
     );
     await payload.updateGlobal({
       slug: 'partner-marketplace',

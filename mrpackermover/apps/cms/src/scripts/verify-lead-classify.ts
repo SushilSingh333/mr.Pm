@@ -96,6 +96,20 @@ const cases: [string, Record<string, unknown>, string | null, string | null, str
     'intercity-household',
   ],
   [
+    'a city we know to a town we do not: intercity',
+    { pickup: 'Sector 62, Noida', dropLocation: 'Ballia, Uttar Pradesh' },
+    'Noida',
+    null,
+    'intercity-household',
+  ],
+  [
+    'no real destination ("NA") is a move within the city',
+    { pickup: 'Sector 62, Noida', dropLocation: 'NA' },
+    'Noida',
+    null,
+    'local-household',
+  ],
+  [
     'measured distance decides',
     { pickup: 'Sector 15, Faridabad', dropLocation: 'Sector 62, Noida', distanceKm: 31 },
     'Faridabad',
@@ -130,6 +144,105 @@ for (const [label, lead, pickup, drop, kind] of cases) {
     got,
   );
 }
+/* Road distance from Google Maps when the form gave none. A fake Google answers, so the test
+   needs no key and no network: a server key gets distances, a browser key is refused. */
+{
+  const { roadDistanceKm, roadDistanceStatus } = await import('../lib/road-distance.js');
+  const realFetch = globalThis.fetch;
+  const realKey = process.env.GOOGLE_MAPS_API_KEY;
+  const roadKm: Record<string, number> = { ballia: 912, indirapuram: 14 };
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (!u.startsWith('https://maps.googleapis.com/')) return realFetch(url as never, init);
+    const q = new URL(u).searchParams;
+    if (q.get('key') === 'browser-key') {
+      return new Response(
+        JSON.stringify({
+          status: 'REQUEST_DENIED',
+          error_message: 'API keys with referer restrictions cannot be used with this API.',
+        }),
+      );
+    }
+    const to = (q.get('destinations') ?? '').toLowerCase();
+    const hit = Object.entries(roadKm).find(([place]) => to.includes(place));
+    return new Response(
+      JSON.stringify({
+        status: 'OK',
+        rows: [
+          {
+            elements: [
+              hit
+                ? { status: 'OK', distance: { value: hit[1] * 1000 } }
+                : { status: 'ZERO_RESULTS' },
+            ],
+          },
+        ],
+      }),
+    );
+  }) as typeof fetch;
+  const made: (string | number)[] = [];
+  try {
+    process.env.GOOGLE_MAPS_API_KEY = 'browser-key';
+    const refused = await roadDistanceKm('Sector 1, Noida', 'Ballia, UP');
+    check(
+      'a browser key is refused by Google: no distance, and the reason is kept for the desk',
+      refused === null && /referer/.test(roadDistanceStatus().last?.error ?? ''),
+    );
+    process.env.GOOGLE_MAPS_API_KEY = 'server-key';
+    check(
+      'Google road distance with a server key',
+      (await roadDistanceKm('Sector 62, Noida', 'Ballia, Uttar Pradesh')) === 912 &&
+        roadDistanceStatus().last?.ok === true,
+    );
+    const saved = async (pickup: string, dropLocation: string) => {
+      const lead = (await payload.create({
+        collection: 'leads',
+        data: {
+          name: 'Classify Test Customer',
+          phone: `97${String(Date.now()).slice(-8)}`,
+          pickup,
+          dropLocation,
+          service: 'Home Shifting',
+        } as never,
+        overrideAccess: true,
+      })) as unknown as { id: string | number };
+      made.push(lead.id);
+      let row: Record<string, unknown> = {};
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise((r) => setTimeout(r, 300));
+        row = (await payload.findByID({
+          collection: 'leads',
+          id: lead.id,
+          depth: 0,
+          overrideAccess: true,
+        })) as unknown as Record<string, unknown>;
+        if (row.moveKind) break;
+      }
+      return row;
+    };
+    const far = await saved('Hisar, Haryana', 'Ballia, Uttar Pradesh');
+    check(
+      'an enquiry with no distance is measured by road: Hisar to Ballia is intercity, and the km are kept',
+      far.moveKind === 'intercity-household' && far.distanceKm === 912,
+      `${String(far.moveKind)} / ${String(far.distanceKm)} km`,
+    );
+    const near = await saved('Sector 62, Noida', 'Indirapuram, Ghaziabad');
+    check(
+      'and a short road distance is a local move',
+      near.moveKind === 'local-household' && near.distanceKm === 14,
+      `${String(near.moveKind)} / ${String(near.distanceKm)} km`,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+    if (realKey === undefined) delete process.env.GOOGLE_MAPS_API_KEY;
+    else process.env.GOOGLE_MAPS_API_KEY = realKey;
+    for (const id of made)
+      await payload
+        .delete({ collection: 'leads', id, overrideAccess: true })
+        .catch(() => undefined);
+  }
+}
+
 /* End to end, when a CMS is running (CMS_URL): a real quote is classified after it is saved. */
 if (process.env.CMS_URL) {
   const NAME = 'Classify Test Customer';

@@ -6,7 +6,14 @@ import type {
   Payload,
 } from 'payload';
 import { sql } from '@payloadcms/db-postgres';
-import { classify, MOVE_KINDS, placeIndex } from '../lib/lead-classify.js';
+import {
+  classify,
+  destinationGiven,
+  LOCAL_LIMIT_KM,
+  MOVE_KINDS,
+  placeIndex,
+} from '../lib/lead-classify.js';
+import { roadDistanceKm } from '../lib/road-distance.js';
 
 /**
  * Where a lead's move starts and ends, and what kind of move it is (lib/lead-classify.ts).
@@ -100,7 +107,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /**
  * Classify one lead and store the result (also used by the backfill script and timer).
  *
- * Written with ONE targeted UPDATE of these four columns, never a whole-document save. A
+ * Written with ONE targeted UPDATE of these columns, never a whole-document save. A
  * whole save writes back every field as it was when read, so if a handler assigned the
  * lead (or a salesperson moved it on) in the moment between our read and our write, their
  * change would be silently undone. Touching only our own columns makes that impossible,
@@ -116,11 +123,27 @@ export async function classifyLead(
 ): Promise<'updated' | 'same' | 'missing'> {
   const index = await placeIndex(payload, opts.fresh);
   const c = classify(lead as never, index);
+  // A home move the form did not measure: ask Google Maps for the road distance (the same
+  // 40 km line as the price checker). No answer: the addresses decide, as above.
+  let measuredKm: number | null = null;
+  const formKm = Number(lead.distanceKm);
+  if (
+    !(formKm > 0) &&
+    // a home move: local, intercity, or "other" (neither address is a place we know)
+    ['local-household', 'intercity-household', 'other'].includes(c.moveKind) &&
+    String(lead.pickup ?? '').trim() &&
+    destinationGiven(lead.dropLocation as string | null)
+  ) {
+    measuredKm = await roadDistanceKm(String(lead.pickup), String(lead.dropLocation));
+    if (measuredKm != null)
+      c.moveKind = measuredKm < LOCAL_LIMIT_KM ? 'local-household' : 'intercity-household';
+  }
   const same =
     idOf(lead.pickupCity) === idOf(c.pickupCity) &&
     idOf(lead.dropCity) === idOf(c.dropCity) &&
     lead.moveKind === c.moveKind &&
-    lead.classifiedBy === 'auto';
+    lead.classifiedBy === 'auto' &&
+    measuredKm == null;
   if (same) return 'same';
   const db = (
     payload.db as unknown as {
@@ -130,7 +153,8 @@ export async function classifyLead(
   const num = (v: string | number | null) => (v == null ? null : Number(v));
   const res = await db.execute(
     sql`UPDATE leads SET pickup_city_id = ${num(c.pickupCity)}, drop_city_id = ${num(c.dropCity)},
-        move_kind = ${c.moveKind}, classified_by = 'auto'
+        move_kind = ${c.moveKind}, classified_by = 'auto',
+        distance_km = COALESCE(distance_km, ${measuredKm})
         WHERE id = ${Number(lead.id)} AND (classified_by IS NULL OR classified_by = 'auto' OR ${opts.overrideStaff === true})`,
   );
   return (res.rowCount ?? 0) > 0 ? 'updated' : 'missing';

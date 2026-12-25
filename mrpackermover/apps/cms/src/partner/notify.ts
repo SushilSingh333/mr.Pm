@@ -80,14 +80,29 @@ async function pushToPartner(
     signal: AbortSignal.timeout(10000),
   });
   const json = (await res.json().catch(() => null)) as {
-    data?: { status: string; details?: { error?: string } }[];
+    data?: { status: string; message?: string; details?: { error?: string } }[];
+    errors?: { code?: string; message?: string }[];
   } | null;
+  // A refused push is logged with Expo's reason (e.g. InvalidCredentials: the app's Android
+  // push keys are not set up in Expo), so "no alert on the phone" can be traced.
+  if (!res.ok || json?.errors?.length) {
+    payload.logger.warn(
+      { partner: partnerId, status: res.status, errors: json?.errors },
+      'partner-push: Expo refused the request',
+    );
+  }
   const tickets = json?.data ?? [];
   for (let i = 0; i < tickets.length; i += 1) {
-    if (tickets[i]?.details?.error === 'DeviceNotRegistered' && devices[i]) {
+    const t = tickets[i];
+    if (t?.details?.error === 'DeviceNotRegistered' && devices[i]) {
       await payload
         .delete({ collection: 'partner-devices', id: devices[i]!.id, overrideAccess: true })
         .catch(() => undefined);
+    } else if (t?.status === 'error') {
+      payload.logger.warn(
+        { partner: partnerId, error: t.details?.error, message: t.message },
+        'partner-push: not delivered',
+      );
     }
   }
 }

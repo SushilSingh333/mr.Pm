@@ -2,6 +2,7 @@ import { sql } from '@payloadcms/db-postgres';
 import type { Payload } from 'payload';
 import type { MaterialIcon } from '../components/icons/material.js';
 import { emailStatus } from './email.js';
+import { roadDistanceStatus } from '../lib/road-distance.js';
 
 /**
  * The Partner desk's numbers: what partners are waiting on us for, and where they want
@@ -285,6 +286,7 @@ export async function setupChecklist(payload: Payload): Promise<SetupItem[]> {
   const has = (v: unknown) => Boolean(String(v ?? '').trim());
   const settings = '/admin/globals/partner-marketplace';
   const mail = emailStatus();
+  const road = roadDistanceStatus();
   return [
     {
       key: 'payments',
@@ -320,6 +322,18 @@ export async function setupChecklist(payload: Payload): Promise<SetupItem[]> {
           : 'Working. Codes are sent from noreply@mrmoverpacker.com through Brevo.',
       href: 'https://app.brevo.com/settings/keys/api',
       done: mail.configured && (!mail.last || mail.last.ok),
+      required: false,
+    },
+    {
+      key: 'distance',
+      label: 'Local or intercity, measured by Google Maps',
+      hint: !road.configured
+        ? 'No Google Maps key in the CMS .env (GOOGLE_MAPS_API_KEY): moves are judged from the addresses only.'
+        : road.last && !road.last.ok
+          ? `Google refused the last request (${road.last.error}). The CMS needs its own SERVER key (restricted to the server's IP, Distance Matrix API on), not the website's browser key.`
+          : 'Working. A move with no distance from the form is measured by road.',
+      href: 'https://console.cloud.google.com/google/maps-apis/credentials',
+      done: road.configured && (!road.last || road.last.ok),
       required: false,
     },
     {

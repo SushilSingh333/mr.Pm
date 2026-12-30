@@ -41,10 +41,10 @@ export const PartnerSubscriptions: CollectionConfig = {
       'orderNumber',
       'partner',
       'packageName',
-      'total',
+      'cities',
+      'moveKinds',
       'status',
       'endsAt',
-      'createdAt',
     ],
     description:
       'Packages bought by partners. To approve a payment: check the UTR in the bank, then set Status to Active (the partner must be Verified first). Sold one on the phone? Create an order: pick the partner and the package, set Status to Active, save.',

@@ -45,6 +45,7 @@ export type ErrorCode =
   | 'closed'
   | 'already-verified'
   | 'email-not-sent'
+  | 'profile-incomplete'
   | 'server';
 
 const STATUS: Record<ErrorCode, number> = {
@@ -70,6 +71,7 @@ const STATUS: Record<ErrorCode, number> = {
   closed: 409,
   'already-verified': 409,
   'email-not-sent': 503,
+  'profile-incomplete': 409,
   server: 500,
 };
 

@@ -119,7 +119,14 @@ const home: Endpoint = {
             partner.rejectionReason || 'Your account is not active. Please contact support.',
           ),
         });
-      if (profile.profileCompletion.missing.length)
+      // The ID number comes first: without it they cannot buy a package.
+      if (!profile.buying.ready)
+        alerts.push({
+          type: 'profile',
+          message:
+            'Add your GST, PAN or Aadhaar number in your profile. You need it to buy a package.',
+        });
+      else if (profile.profileCompletion.missing.length)
         alerts.push({
           type: 'profile',
           message: `Complete your profile: ${profile.profileCompletion.missing.slice(0, 3).join(', ')}.`,

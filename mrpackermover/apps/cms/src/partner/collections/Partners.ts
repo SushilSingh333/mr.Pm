@@ -114,6 +114,11 @@ export const Partners: CollectionConfig = {
             else if (originalDoc) data[key] = originalDoc[key];
           }
         }
+        // GST and PAN in one spelling: capitals, no spaces.
+        for (const k of ['gstNumber', 'panNumber'] as const) {
+          if (typeof data[k] === 'string')
+            data[k] = data[k].replace(/[\s-]/g, '').toUpperCase() || null;
+        }
         // One spelling of an email: trimmed and lower case. A new address is not verified.
         if (typeof data.email === 'string') data.email = data.email.trim().toLowerCase() || null;
         if (
@@ -289,8 +294,20 @@ export const Partners: CollectionConfig = {
             {
               type: 'row',
               fields: [
-                { name: 'gstNumber', type: 'text', label: 'GST number', admin: { width: '50%' } },
-                { name: 'panNumber', type: 'text', label: 'PAN number', admin: { width: '50%' } },
+                { name: 'gstNumber', type: 'text', label: 'GST number', admin: { width: '34%' } },
+                { name: 'panNumber', type: 'text', label: 'PAN number', admin: { width: '33%' } },
+                {
+                  name: 'aadhaarLast4',
+                  type: 'text',
+                  label: 'Aadhaar (last 4 digits)',
+                  maxLength: 4,
+                  validate: (v: unknown) =>
+                    !v || /^\d{4}$/.test(String(v)) || 'Only the last 4 digits.',
+                  admin: {
+                    width: '33%',
+                    description: 'We keep only the last 4. The full card is in Documents.',
+                  },
+                },
               ],
             },
           ],
@@ -321,7 +338,14 @@ export const Partners: CollectionConfig = {
               label: 'Orders',
               defaultSort: '-createdAt',
               admin: {
-                defaultColumns: ['orderNumber', 'packageName', 'total', 'status', 'endsAt'],
+                defaultColumns: [
+                  'orderNumber',
+                  'packageName',
+                  'cities',
+                  'moveKinds',
+                  'status',
+                  'endsAt',
+                ],
               },
             },
             {

@@ -2,7 +2,8 @@ import type { Endpoint, PayloadRequest } from 'payload';
 import type { PartnerDoc } from '../auth.js';
 import { MOVE_KINDS, ORDER_STATUS } from '../constants.js';
 import { placeIndex } from '../../lib/lead-classify.js';
-import { liveCities } from '../cities.js';
+import { resolveCities } from '../places.js';
+import { buyingNeeds, IDENTITY_REQUIRED, PROFILE_BEFORE_BUYING } from '../identity.js';
 import { marketSettings, paymentsReady } from '../settings.js';
 import { ledger } from '../ledger.js';
 import { priceOf } from '../pricing.js';
@@ -186,7 +187,11 @@ const listPackages: Endpoint = {
   method: 'get',
   handler: withPartner(async (req, partner) => {
     const list = await packagesFor(req, partner);
-    return ok(await Promise.all(list.map((p) => packageOut(req, p))));
+    // Whether they can buy yet, so the app shows "complete your profile" before Buy is tapped.
+    const missing = buyingNeeds(partner);
+    return ok(await Promise.all(list.map((p) => packageOut(req, p))), 200, {
+      buying: { ready: missing.length === 0, missing },
+    });
   }),
 };
 
@@ -222,6 +227,11 @@ const createOrder: Endpoint = {
       );
     }
 
+    // Sign-up asked for little; the ID number is needed before the first purchase.
+    if (buyingNeeds(partner).length) {
+      return fail('profile-incomplete', PROFILE_BEFORE_BUYING, { identity: IDENTITY_REQUIRED });
+    }
+
     // The partner's picks: cities and kinds of move (several of each). Sent with the order
     // (`cities`, `moveKinds`); when the app does not send them, the cities and kinds saved on
     // the partner's profile (PATCH /me) are used, limited to what this package offers.
@@ -233,30 +243,6 @@ const createOrder: Endpoint = {
       : KINDS;
     const items = (v: unknown): unknown[] =>
       Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : v == null ? [] : [v];
-    const cityByName = new Map(
-      [...index.byId.values()]
-        .filter((c) => c.type === 'city')
-        .map((c) => [c.name.trim().toLowerCase(), String(c.id)]),
-    );
-    // Ids (12, "12", {id: 12}) or names ("Noida"), so any reasonable shape works.
-    const cityList = (v: unknown): string[] => [
-      ...new Set(
-        items(v)
-          .map((x) => {
-            const id = idOf(x)?.trim() ?? '';
-            if (/^\d+$/.test(id)) return id;
-            const name = typeof x === 'object' && x ? (x as { name?: unknown }).name : x;
-            return (
-              cityByName.get(
-                String(name ?? '')
-                  .trim()
-                  .toLowerCase(),
-              ) ?? id
-            );
-          })
-          .filter(Boolean),
-      ),
-    ];
     const kindList = (v: unknown): string[] => [
       ...new Set(
         items(v)
@@ -272,33 +258,39 @@ const createOrder: Endpoint = {
           .filter(Boolean),
       ),
     ];
-    const sentCities = cityList(b.cities ?? b.cityIds ?? b.serviceCities);
+    // Our cities (ids) or any city picked on Google Maps (added as a hidden city if new).
+    const picked = await resolveCities(
+      req.payload,
+      b.cities ?? b.cityIds ?? b.serviceCities,
+      partner.id,
+    );
+    if (picked.error) {
+      return fail('validation', 'Please check your cities and kinds of move.', {
+        cities: picked.error,
+      });
+    }
+    const sentCities = picked.ids.map(String);
     const sentKinds = kindList(b.moveKinds ?? b.kinds);
     const profileCities = ((partner.serviceCities as unknown[]) ?? []).map((c) => String(idOf(c)));
-    // A package with no city list offers the cities live on our website (where leads come from).
-    const live = allowedCities.length
-      ? []
-      : (await liveCities(req.payload)).map((c) => String(c.id));
-    const offered = allowedCities.length ? allowedCities : live;
+    // A package with no city list covers any city the partner works in.
+    const offered = allowedCities.length ? allowedCities : null;
     const profileKinds = (partner.moveKinds as string[]) ?? [];
-    let cities = sentCities.length ? sentCities : profileCities.filter((c) => offered.includes(c));
+    let cities = sentCities.length
+      ? sentCities
+      : profileCities.filter((c) => !offered || offered.includes(c));
     let kinds = sentKinds.length ? sentKinds : profileKinds.filter((k) => allowedKinds.includes(k));
     if (!cities.length && allowedCities.length === 1) cities = allowedCities;
     if (!kinds.length && allowedKinds.length === 1) kinds = [...allowedKinds];
 
     if (!cities.length || !kinds.length) {
       // Nothing sent and nothing on the profile: we do not know where they work yet.
-      // A package for any city takes only cities live on our website; a profile with none
-      // of those is asked to pick again, with the cities that do get enquiries.
-      const noCities = !cities.length && (!profileCities.length || !allowedCities.length);
+      const noCities = !cities.length && !profileCities.length;
       const noKinds = !kinds.length && !profileKinds.length;
       if (noCities || noKinds) {
         return fail('service-area-required', 'Choose the cities and kinds of move you work in.', {
           ...(noCities
             ? {
-                cities: profileCities.length
-                  ? `We do not get enquiries in your cities yet. Pick from: ${(await liveCities(req.payload)).map((c) => c.name).join(', ')}.`
-                  : 'Pick at least one city.',
+                cities: 'Pick at least one city.',
               }
             : {}),
           ...(noKinds ? { moveKinds: 'Pick at least one kind of move.' } : {}),
@@ -311,13 +303,12 @@ const createOrder: Endpoint = {
       );
     }
     const maxCities = Number(p.maxCities) || 0;
-    if (cities.some((c) => index.byId.get(c)?.type !== 'city'))
+    // Re-read: a city picked on Google Maps may have been added just now.
+    const known = picked.ids.length ? await placeIndex(req.payload) : index;
+    if (cities.some((c) => known.byId.get(c)?.type !== 'city'))
       fields.cities = 'Pick cities from the list.';
     else if (allowedCities.length && cities.some((c) => !allowedCities.includes(c)))
       fields.cities = 'This package is not sold in one of those cities.';
-    else if (!allowedCities.length && cities.some((c) => !live.includes(c)))
-      fields.cities =
-        'We do not get enquiries in one of those cities yet. Ask for leads there instead (Lead requests).';
     else if (maxCities && cities.length > maxCities)
       fields.cities = `This package covers up to ${maxCities} ${maxCities === 1 ? 'city' : 'cities'}. Pick which ones.`;
     if (kinds.some((k) => !allowedKinds.includes(k)))

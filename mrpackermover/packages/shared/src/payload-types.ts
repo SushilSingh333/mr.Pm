@@ -258,6 +258,10 @@ export interface Location {
    */
   displayPriority?: number | null;
   /**
+   * A partner picked this city on Google Maps. It is kept as a draft so leads from it can reach partners; it is not on the website unless you publish it.
+   */
+  fromPartnerApp?: boolean | null;
+  /**
    * Gates publication. A city/locality with no completed jobs is not serviceable.
    */
   isServiceable?: boolean | null;
@@ -1766,6 +1770,10 @@ export interface Partner {
   about?: string | null;
   gstNumber?: string | null;
   panNumber?: string | null;
+  /**
+   * We keep only the last 4. The full card is in Documents.
+   */
+  aadhaarLast4?: string | null;
   files?: {
     docs?: (number | PartnerFile)[];
     hasNextPage?: boolean;
@@ -2747,6 +2755,7 @@ export interface LocationsSelect<T extends boolean = true> {
   pincodes?: T;
   populationTier?: T;
   displayPriority?: T;
+  fromPartnerApp?: T;
   isServiceable?: T;
   servicesOffered?: T;
   heroImage?: T;
@@ -3664,6 +3673,7 @@ export interface PartnersSelect<T extends boolean = true> {
   about?: T;
   gstNumber?: T;
   panNumber?: T;
+  aadhaarLast4?: T;
   files?: T;
   subscriptions?: T;
   leadsGiven?: T;

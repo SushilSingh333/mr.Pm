@@ -1,15 +1,30 @@
 # MrMoverPacker Partner App — API guide
 
 **For:** the React Native (Android + iOS) developers building the partner app.
-**API version:** v1 · **Last updated:** 24 Dec 2026
+**API version:** v1 · **Last updated:** 26 Dec 2026
 
 The partner app lets a packers-and-movers business ("partner") sign up, get verified, buy a
 lead package, receive customer leads, work them, and get support. Everything the app needs
 comes from this API. There is nothing else to call.
 
-### What's new (23–24 Dec 2026)
+### What's new (23–26 Dec 2026)
 
 **Must do before the next release:**
+
+- **Cities from Google Maps (26 Dec):** wherever a partner picks a city (sign-up `city`,
+  Profile `city` / `serviceCities`, buying a package, asking for leads), let them search
+  **any city in India with Google Places**, not only our list. Send our city `id` when it is one
+  of ours, else the Google place as `{ "name", "state", "placeId", "lat", "lng" }`. See
+  "Cities from Google Maps" in 3.12. Packages for any city no longer refuse cities outside
+  `/meta.cities`.
+- **ID number before the first purchase, not at sign-up (26 Dec):** sign-up stays short.
+  Before buying, a partner needs a **GST number** (the business name is the company name),
+  **or** a **PAN**, **or** an **Aadhaar** number. `Partner.buying` and `GET /packages` →
+  `buying` say if they can buy (`{ "ready": false, "missing": ["identity"] }`): show "Complete
+  your profile to buy a package" **before** Buy. `POST /orders` without it → `409
+profile-incomplete`. They also get a notification at sign-up and one reminder a day later
+  (`type: "account"`, `data.screen: "profile"`), and a Home `profile` alert. See 3.1 and 3.4.
+  Only the **last 4 Aadhaar digits** are kept (`Partner.aadhaarLast4`).
 
 - **Email is required at sign-up** (`422` with `fields.email` without it). A 6-digit code is
   emailed at once → new **Verify your email** screen (`POST /me/email/verify`, Resend:
@@ -97,6 +112,7 @@ show each message under its input.
 | 409  | `feedback-sent-today`                       | Feedback already sent in the last 24 hours                           |
 | 409  | `closed`                                    | The ticket, complaint or lead request is closed                      |
 | 409  | `already-verified`                          | The email is already verified                                        |
+| 409  | `profile-incomplete`                        | Buying needs an ID number → open Profile → Business details          |
 | 503  | `email-not-sent`                            | Our email service failed → "Try again in a few minutes"              |
 | 422  | `validation`                                | Show `fields` messages                                               |
 | 423  | `locked`                                    | Too many wrong passwords → show message (try in 15 min)              |
@@ -160,6 +176,9 @@ partner who sends all required documents again goes back to `under-review`.
   "phone": "9876543210",
   "password": "at-least-8-chars",
   "email": "ramesh@example.com",
+  "gstNumber": "29ABCDE1234F1Z5",
+  "panNumber": null,
+  "aadhaarNumber": null,
   "city": 12,
   "acceptAgreement": true,
   "referralCode": "MPK7Q2ZD"
@@ -168,6 +187,21 @@ partner who sends all required documents again goes back to `under-review`.
 
 **`email` is required.** `city` (a city id from `/meta`) and `referralCode` are optional.
 Password: 8+ characters.
+
+**ID number: optional at sign-up, needed before the first purchase.** Keep it off the sign-up
+form (or as an optional step). Ask for it on Profile → Business details, with a choice: "I
+have GST" or "I don't have GST".
+
+- **With GST:** `gstNumber` (15 characters, e.g. `29ABCDE1234F1Z5`) and `businessName` as the
+  company name. The PAN inside the GST number is filled in for them.
+- **Without GST:** `panNumber` (e.g. `ABCDE1234F`) **or** `aadhaarNumber` (12 digits; spaces
+  are fine).
+
+Numbers are checked for their shape and check digit (GST and Aadhaar), so typing mistakes
+come back as `422` with `fields.gstNumber`, `fields.panNumber` or `fields.aadhaarNumber`.
+None given is fine at sign-up; buying is closed until one is added (see "Before buying" in
+3.4). **We keep only the last 4 digits of an Aadhaar number** (Aadhaar rules); the partner
+uploads the card itself as a document.
 `acceptAgreement` must be `true`: show an "I accept the partner agreement" checkbox, with the
 agreement as a link when `/meta.agreement.url` is set (it is `null` until that page is
 published). Phone may be typed with `+91`, spaces or a leading 0.
@@ -267,13 +301,15 @@ A code works once, for 15 minutes, 5 tries.
   "yearsInBusiness": 8,
   "teamSize": 15,
   "gstNumber": null,
-  "panNumber": null,
+  "panNumber": "ABCDE1234F",
+  "aadhaarLast4": "0124",
   "status": "under-review",
   "statusMessage": null,
   "paused": false,
   "dailyLeadCap": null,
   "dailyLeadMin": 5,
   "canPause": false,
+  "buying": { "ready": true, "missing": [] },
   "relationshipManager": { "name": "Sanjay Kumar", "phone": "9xxxxxxxxx", "email": "..." },
   "profileCompletion": {
     "percent": 80,
@@ -287,16 +323,20 @@ A code works once, for 15 minutes, 5 tries.
 
 `profileCompletion` drives the progress ring on Profile. `missing` is English text;
 **`missingKeys` are stable keys to translate**: the profile fields `businessName`, `ownerName`,
-`email`, `emailVerified`, `address`, `city`, `serviceCities`, `moveKinds`, and the required document kinds
+`email`, `emailVerified`, `identity` (no GST, PAN or Aadhaar number), `address`, `city`,
+`serviceCities`, `moveKinds`, and the required document kinds
 `aadhaar`, `pan`, `bank-proof`. `relationshipManager` may be `null`. `photo` is `null` until
 they add one; show initials then.
 
 #### `PATCH /me`
 
 Send only what changed. Editable: `businessName`, `ownerName`, `email`, `address`, `about`,
-`gstNumber`, `panNumber`, `yearsInBusiness`, `teamSize`, `city` (id), `serviceCities` (array
+`gstNumber`, `panNumber`, `aadhaarNumber` (stored as `aadhaarLast4`), `yearsInBusiness`, `teamSize`, `city` (id), `serviceCities` (array
 of city ids), `moveKinds` (array of values from `/meta.moveKinds`), `paused` (boolean: stop
 new leads, e.g. on holiday), `dailyLeadCap` (number or `null`).
+
+**ID numbers:** checked as at sign-up. A partner who has one cannot remove their last one
+(`422` with `fields.identity`). Show Aadhaar as `XXXX XXXX` + `aadhaarLast4`.
 
 **Email:** it cannot be removed (`422` with `fields.email`). Changing it makes
 `emailVerified` `false` and **emails a code to the new address straight away**: show the
@@ -492,6 +532,19 @@ an unknown type as a plain message. Orders waiting for payment are not in `alert
 
 #### `GET /packages` → `Package[]`
 
+**Before buying:** the response also says whether this partner can buy yet:
+
+```json
+{ "data": [Package], "buying": { "ready": false, "missing": ["identity"] } }
+```
+
+When `ready` is `false`, show a card above the packages: "Complete your profile to buy a
+package: add your GST number (with company name), or your PAN or Aadhaar number", with a
+button to Profile → Business details, and disable Buy. (`missing` uses the same keys as
+`profileCompletion.missingKeys`; today only `identity`.) `POST /orders` without it →
+`409 profile-incomplete` with `fields.identity`. The same is on the Partner as
+`Partner.buying`.
+
 ```json
 {
   "id": 3,
@@ -528,9 +581,9 @@ an unknown type as a plain message. Orders waiting for payment are not in `alert
 
 **The partner picks their cities and kinds of move when buying** (several of each):
 
-- **Cities:** when `anyCity` is `true`, offer the live cities from `/meta.cities`; otherwise only
-  `cities`. A city that is not live → `422` ("We do not get enquiries in one of those cities
-  yet. Ask for leads there instead."). At most `maxCities` (`null` = no limit). Show a searchable multi-select with chips.
+- **Cities:** when `anyCity` is `true`, the partner may pick **any city** (Google Places
+  search, see 3.12); otherwise only the package's `cities`. At most `maxCities` (`null` = no
+  limit). Show the picked cities as chips.
 - **Kinds of move:** offer `moveKinds` (labels from `/meta.moveKinds`), multi-select.
 - If a list has exactly one option, pre-select it.
 
@@ -574,10 +627,8 @@ Refusals:
 
 - `409 payments-not-ready`: our payment details are not set up yet (`/meta.features.payments`
   is `false`; show "Buying opens soon, call us" instead of the Buy button).
-- `409 service-area-required`: nothing sent and the profile has no cities or no kinds, or (for
-  a package for any city) none of the profile's cities is live; `fields.cities` then lists the
-  live cities →
-  show the city / kind picker (`fields` says which is missing).
+- `409 service-area-required`: nothing sent and the profile has no cities or no kinds → show
+  the city / kind picker (`fields` says which is missing).
 - `409 package-not-available`: their area is set but this package covers none of it.
 - `422 validation`: what was picked is wrong, e.g. more cities than `maxCities`
   (`fields.cities`: "This package covers up to 3 cities. Pick which ones.").
@@ -1249,9 +1300,32 @@ Everything for dropdowns and labels — **fetch at start-up and cache**, don't h
 }
 ```
 
-**Cities:** `cities` = the cities live on our website, where enquiries come from. Use it for
-the business city, service cities and package picks. `allCities` = every city we know, only for
-"Ask for leads in a new city" (lead requests).
+**Cities:** `cities` = the cities live on our website, where most enquiries come from: show
+them as quick suggestions above the search. `allCities` = every city we know (it grows as
+partners add cities).
+
+#### Cities from Google Maps
+
+Wherever a partner picks a city (sign-up `city`, `PATCH /me` `city` and `serviceCities`,
+`POST /orders` `cities`, `POST /lead-requests` `cities`), each city can be **either** our id
+(`12`) **or** a place from **Google Places Autocomplete** (restricted to cities in India:
+`types: ["(cities)"]`, `componentRestrictions: { country: "in" }`, with the app's own Android/iOS
+Maps key and the Places API on):
+
+```json
+{ "name": "Ballia", "state": "Uttar Pradesh", "placeId": "ChIJ…", "lat": 25.76, "lng": 84.15 }
+```
+
+`name` is the city's own name (Google's `main_text`, not the full description), **in
+English**: ask Google with `language: "en"` even when the app is in Hindi (a name in another
+script → `422` "Search the city in English and pick it from the list."). We match it to our
+cities: the same name, another spelling ("Gurugram" → Gurgaon, "New Delhi" → Delhi), or a name
+that contains one of ours ("Delhi Cantonment" → Delhi). A city we don't have is added to our
+list (hidden, not on our website) **only when `lat` and `lng` are sent** (a real map pick;
+typed text we don't know → `422` "Pick … from the map search"), and is returned with its new
+`id` and name in the response, so later calls can send the `id`. Leads from that city then reach partners
+whose package covers it. Errors come in `fields.cities` / `fields.city` /
+`fields.serviceCities`. At most 30 cities at once; at most 10 new cities a day per partner.
 
 **Agreement:** `agreement.text` is the partner agreement our team writes in the CMS (plain text;
 a blank line = new paragraph). Show it in a sheet when the partner taps "partner agreement" at
@@ -1366,12 +1440,16 @@ export interface Partner {
   teamSize: number | null;
   gstNumber: string | null;
   panNumber: string | null;
+  /** Last 4 digits only; show as XXXX XXXX 1234. */
+  aadhaarLast4: string | null;
   status: PartnerStatus;
   statusMessage: string | null;
   paused: boolean;
   dailyLeadCap: number | null;
   dailyLeadMin: number;
   canPause: boolean;
+  /** Can they buy a package yet? `missing`: e.g. ["identity"] (no GST, PAN or Aadhaar). */
+  buying: { ready: boolean; missing: string[] };
   relationshipManager: { name: string; phone: string | null; email: string | null } | null;
   /** `missing` is English text; translate `missingKeys` (profile fields / document kinds). */
   profileCompletion: { percent: number; missing: string[]; missingKeys: string[] };

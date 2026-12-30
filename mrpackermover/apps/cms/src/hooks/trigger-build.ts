@@ -46,7 +46,9 @@ async function fireBuild(shard: string): Promise<void> {
  * Attach to any collection whose changes affect published pages. Maps the row to
  * its page family's shard via a `pageType` field when present, else the collection.
  */
-export const triggerBuildOnChange: CollectionAfterChangeHook = ({ doc, collection }) => {
+export const triggerBuildOnChange: CollectionAfterChangeHook = ({ doc, collection, req }) => {
+  // A save that cannot change the website (a hidden city added from the partner app).
+  if (req?.context?.skipBuild) return doc;
   const pageType = (doc as { pageType?: keyof typeof PAGE_TYPE_TO_SHARD }).pageType;
   const shard = pageType ? PAGE_TYPE_TO_SHARD[pageType] : collection.slug;
   scheduleBuild(shard);

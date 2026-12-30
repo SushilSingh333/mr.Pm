@@ -107,6 +107,34 @@ async function upload(
 
 /* ── Clean slate ─────────────────────────────────────────────────────────── */
 async function sweepTestData(): Promise<void> {
+  await sweepPartnerData();
+  // The city the test picked on Google Maps (hidden, added from the partner app).
+  for (const l of (
+    await payload.find({
+      collection: 'locations',
+      where: {
+        and: [{ name: { equals: 'Ballia' } }, { fromPartnerApp: { equals: true } }],
+      } as never,
+      limit: 5,
+      depth: 0,
+      draft: true,
+      overrideAccess: true,
+    })
+  ).docs) {
+    await payload
+      .delete({
+        collection: 'locations',
+        id: l.id,
+        overrideAccess: true,
+        context: { skipBuild: true },
+      })
+      .catch(() => undefined);
+  }
+  const { clearPlaceIndex } = await import('../lib/lead-classify.js');
+  clearPlaceIndex();
+}
+
+async function sweepPartnerData(): Promise<void> {
   const partners = (
     await payload.find({
       collection: 'partners',
@@ -232,14 +260,37 @@ try {
     password: 'short',
   });
   check(
-    'sign-up checks every field (email is required)',
+    'sign-up checks every field (email is required; the ID number is not asked yet)',
     bad.status === 422 &&
       Boolean(
         bad.body.error?.fields?.phone &&
         bad.body.error?.fields?.password &&
         bad.body.error?.fields?.email,
-      ),
+      ) &&
+      !bad.body.error?.fields?.identity,
   );
+  const wrongIds = await call('POST', '/auth/signup', null, {
+    businessName: 'Wrong Ids Movers',
+    ownerName: 'Owner',
+    phone: '9900000105',
+    password: 'Partner!2026x',
+    email: 'wrong-ids@example.test',
+    gstNumber: '29AAGCB7383J1Z5',
+    aadhaarNumber: '2345 6789 0125',
+    acceptAgreement: true,
+  });
+  check(
+    'a mistyped GST or Aadhaar number is caught (check digits)',
+    wrongIds.status === 422 &&
+      Boolean(wrongIds.body.error?.fields?.gstNumber && wrongIds.body.error?.fields?.aadhaarNumber),
+    JSON.stringify(wrongIds.body.error?.fields ?? {}),
+  );
+  // Partner 1 is a GST business, partner 2 gives a PAN, partner 3 an Aadhaar number.
+  const IDS: Record<string, string>[] = [
+    { gstNumber: '29aagcb7383j1z4' },
+    { panNumber: 'ABCDE1234F' },
+    { aadhaarNumber: '2345 6789 0124' },
+  ];
   const tokens: string[] = [];
   for (const [i, phone] of PHONES.slice(0, 3).entries()) {
     const r = await call('POST', '/auth/signup', null, {
@@ -248,6 +299,7 @@ try {
       phone,
       password: 'Partner!2026x',
       email: `partner${i + 1}@example.test`,
+      ...IDS[i],
       city: noida.id,
       acceptAgreement: true,
     });
@@ -257,6 +309,27 @@ try {
     'three movers sign up and get a token',
     tokens.every((t) => t.length > 40),
   );
+  {
+    const [m1, m2, m3] = await Promise.all(
+      tokens.map(async (t) => (await call('GET', '/me', t)).body.data),
+    );
+    const raw3 = JSON.stringify(m3);
+    check(
+      'GST, PAN and Aadhaar are kept as given; a GST number fills the PAN; Aadhaar keeps only the last 4',
+      m1?.gstNumber === '29AAGCB7383J1Z4' &&
+        m1?.panNumber === 'AAGCB7383J' &&
+        m2?.panNumber === 'ABCDE1234F' &&
+        m3?.aadhaarLast4 === '0124' &&
+        !raw3.includes('234567890124') &&
+        !m1?.profileCompletion?.missingKeys?.includes('identity'),
+      JSON.stringify({ g: m1?.gstNumber, p1: m1?.panNumber, a: m3?.aadhaarLast4 }),
+    );
+    const noId = await call('PATCH', '/me', tokens[1]!, { panNumber: '' });
+    check(
+      'a partner cannot remove their only ID number',
+      noId.status === 422 && Boolean(noId.body.error?.fields?.identity),
+    );
+  }
 
   /* 1b. Email verification: a code is emailed at sign-up */
   {
@@ -317,6 +390,7 @@ try {
     phone: PHONES[0],
     password: 'Partner!2026x',
     email: 'again@example.test',
+    panNumber: 'ABCDE1234F',
     acceptAgreement: true,
   });
   check('the same phone cannot sign up twice', dup.status === 409);
@@ -692,32 +766,140 @@ try {
     })
   ).docs[0] as J | undefined;
   if (draftCity) {
-    // A profile whose cities are not live: asked to pick again, with the live cities listed.
-    await call('PATCH', '/me', tC, {
-      serviceCities: [draftCity.id],
-      moveKinds: ['local-household'],
-    });
-    const pickAgain = await call('POST', '/orders', tC, { packageId: pick.id });
-    check(
-      'profile cities with no enquiries: 409 service-area-required, listing the live cities',
-      pickAgain.status === 409 &&
-        pickAgain.body.error?.code === 'service-area-required' &&
-        /Pick from: .*Noida/.test(pickAgain.body.error?.fields?.cities ?? ''),
-      `${pickAgain.status} ${JSON.stringify(pickAgain.body.error ?? '')}`,
-    );
-    await call('PATCH', '/me', tC, {
-      serviceCities: [noida.id],
-      moveKinds: ['local-household', 'intercity-household'],
-    });
     const notLive = await call('POST', '/orders', tA, {
       packageId: pick.id,
       cities: [draftCity.id],
       moveKinds: ['local-household'],
     });
     check(
-      'a city not live on our website cannot be bought (no enquiries come from it)',
-      notLive.status === 422 && /enquiries/.test(notLive.body.error?.fields?.cities ?? ''),
+      'a city not on our website can be bought too (partners pick any city)',
+      notLive.status === 201,
       `${notLive.status} ${JSON.stringify(notLive.body.error ?? '')}`,
+    );
+    await call('POST', `/orders/${notLive.body.data?.id}/cancel`, tA);
+  }
+  {
+    // Any city from Google Maps: a new one is added as a hidden city, a known one is reused.
+    const google = await call('POST', '/orders', tA, {
+      packageId: pick.id,
+      cities: [{ name: 'Ballia', state: 'Uttar Pradesh', placeId: 'test', lat: 25.76, lng: 84.15 }],
+      moveKinds: ['intercity-household'],
+    });
+    const ballia = (
+      await payload.find({
+        collection: 'locations',
+        where: { name: { equals: 'Ballia' } } as never,
+        limit: 1,
+        depth: 0,
+        draft: true,
+        overrideAccess: true,
+      })
+    ).docs[0] as J | undefined;
+    check(
+      'a city picked on Google Maps is added as a hidden city and the order covers it',
+      google.status === 201 &&
+        google.body.data?.cities?.[0]?.name === 'Ballia' &&
+        ballia?.fromPartnerApp === true &&
+        ballia?._status === 'draft' &&
+        ballia?.type === 'city',
+      `${google.status} ${JSON.stringify(google.body.error ?? '')} ${ballia?._status}`,
+    );
+    await call('POST', `/orders/${google.body.data?.id}/cancel`, tA);
+    const gurgaon = (
+      await payload.find({
+        collection: 'locations',
+        where: { and: [{ name: { equals: 'Gurgaon' } }, { type: { equals: 'city' } }] } as never,
+        limit: 1,
+        depth: 0,
+        draft: true,
+        overrideAccess: true,
+      })
+    ).docs[0] as J | undefined;
+    const known = await call('PATCH', '/me', tC, {
+      serviceCities: [{ name: 'Gurugram', state: 'Haryana' }, noida.id],
+    });
+    check(
+      'a Google city we already know (another spelling) is reused, not added again',
+      known.status === 200 &&
+        known.body.data?.serviceCities?.some((c: J) => c.id === gurgaon?.id) &&
+        (
+          await payload.count({
+            collection: 'locations',
+            where: { name: { equals: 'Gurugram' } } as never,
+            overrideAccess: true,
+          })
+        ).totalDocs === 0,
+      JSON.stringify(known.body.data?.serviceCities ?? known.body.error),
+    );
+    // Guards: a name containing one of our cities is that city (it must never take that
+    // city's leads); unknown typed text and other scripts are refused.
+    const delhi = (
+      await payload.find({
+        collection: 'locations',
+        where: { and: [{ name: { equals: 'Delhi' } }, { type: { equals: 'city' } }] } as never,
+        limit: 1,
+        depth: 0,
+        draft: true,
+        overrideAccess: true,
+      })
+    ).docs[0] as J | undefined;
+    const cantt = await call('PATCH', '/me', tC, {
+      serviceCities: [{ name: 'Delhi Cantonment', state: 'Delhi', lat: 28.59, lng: 77.13 }],
+    });
+    const typed = await call('PATCH', '/me', tC, { serviceCities: [{ name: 'Siwan' }] });
+    const hindi = await call('PATCH', '/me', tC, {
+      serviceCities: [{ name: 'पटना', lat: 25.59, lng: 85.13 }],
+    });
+    check(
+      'a city name containing one of ours is that city; typed or non-English names are refused',
+      cantt.status === 200 &&
+        cantt.body.data?.serviceCities?.[0]?.id === delhi?.id &&
+        (
+          await payload.count({
+            collection: 'locations',
+            where: { name: { in: ['Delhi Cantonment', 'Siwan'] } } as never,
+            overrideAccess: true,
+          })
+        ).totalDocs === 0 &&
+        typed.status === 422 &&
+        /map search/.test(typed.body.error?.fields?.serviceCities ?? '') &&
+        hindi.status === 422 &&
+        /English/.test(hindi.body.error?.fields?.serviceCities ?? ''),
+      `${cantt.status} ${JSON.stringify(cantt.body.data?.serviceCities)} ${typed.status} ${hindi.status}`,
+    );
+    await call('PATCH', '/me', tC, {
+      serviceCities: [noida.id],
+      moveKinds: ['local-household', 'intercity-household'],
+    });
+    // A lead from the new city is now recognised (the server's own city list is refreshed).
+    const fromBallia = (await (
+      await fetch(`${BASE}/api/leads`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: CUSTOMER,
+          phone: `95${String(Date.now()).slice(-8)}`,
+          pickup: 'Harpur, Ballia, Uttar Pradesh',
+          dropLocation: 'Sector 62, Noida',
+          service: 'Home Shifting',
+        }),
+      })
+    ).json()) as { doc?: { id?: number } };
+    let ballLead: J = {};
+    for (let i = 0; i < 20 && fromBallia.doc?.id; i += 1) {
+      await wait(400);
+      ballLead = (await payload.findByID({
+        collection: 'leads',
+        id: fromBallia.doc.id,
+        depth: 0,
+        overrideAccess: true,
+      })) as J;
+      if (ballLead.pickupCity) break;
+    }
+    check(
+      'and a lead from that city is matched to it',
+      Boolean(ballia) && String(ballLead.pickupCity) === String(ballia?.id),
+      `${String(ballLead.pickupCity)} vs ${String(ballia?.id)}`,
     );
   }
 
@@ -1563,6 +1745,58 @@ try {
     `${signedD.status} ${JSON.stringify(signedD.body.error ?? '')}`,
   );
   await call('PATCH', '/me', tD, { serviceCities: [noida.id], moveKinds: ['local-household'] });
+
+  /* 13a. Sign-up without an ID number: asked for it before the first purchase */
+  {
+    const told = ((await call('GET', '/notifications', tD)).body.data ?? []).some(
+      (n: J) => n.title === 'One step before you buy a package' && n.data?.screen === 'profile',
+    );
+    const offer = (await call('GET', '/packages', tD)).body;
+    const refused = await call('POST', '/orders', tD, {
+      packageId: pkg.id,
+      cities: [noida.id],
+      moveKinds: ['local-household'],
+    });
+    check(
+      'no ID number at sign-up: told right away, shown before Buy, and asked again at Buy',
+      told &&
+        offer.buying?.ready === false &&
+        offer.buying?.missing?.includes('identity') &&
+        refused.status === 409 &&
+        refused.body.error?.code === 'profile-incomplete' &&
+        Boolean(refused.body.error?.fields?.identity),
+      `${refused.status} ${JSON.stringify(offer.buying)}`,
+    );
+    const home = (await call('GET', '/home', tD)).body.data;
+    check(
+      'Home asks for the ID number first',
+      home?.alerts?.some(
+        (a: J) => a.type === 'profile' && /GST, PAN or Aadhaar/.test(a.message ?? ''),
+      ),
+    );
+    // A day later, still without it: one reminder from the sweep, and only one.
+    const { sql } = await import('@payloadcms/db-postgres');
+    await (
+      payload.db as unknown as { drizzle: { execute: (q: unknown) => Promise<unknown> } }
+    ).drizzle.execute(
+      sql`UPDATE partners SET created_at = now() - interval '25 hours' WHERE id = ${pD.id}`,
+    );
+    for (let i = 0; i < 2; i += 1)
+      await fetch(`${BASE}/api/partner-admin/tick`, {
+        method: 'POST',
+        headers: { 'x-tick-secret': TICK },
+      });
+    const reminders = ((await call('GET', '/notifications', tD)).body.data ?? []).filter(
+      (n: J) => n.title === 'Complete your profile to buy a package',
+    );
+    check('a day later, one reminder (not one every 5 minutes)', reminders.length === 1);
+    const added = await call('PATCH', '/me', tD, { panNumber: 'PQRST6789K' });
+    check(
+      'once the PAN is added, buying is open',
+      added.body.data?.buying?.ready === true &&
+        (await call('GET', '/packages', tD)).body.buying?.ready === true,
+    );
+  }
   await payload.update({
     collection: 'partners',
     id: pD.id,

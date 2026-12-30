@@ -426,6 +426,7 @@ try {
       phone: PARTNER_PHONE,
       password: 'Partner!2026x',
       email: 'alert-partner@example.test',
+      panNumber: 'ABCDE1234F',
       acceptAgreement: true,
     }),
   });

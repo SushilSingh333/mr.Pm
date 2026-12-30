@@ -9,6 +9,7 @@ import {
   REFERRAL_STATUS,
 } from '../constants.js';
 import { placeIndex } from '../../lib/lead-classify.js';
+import { resolveCities } from '../places.js';
 import { codeFor, normaliseCode, referrerFor } from '../referrals.js';
 import { marketSettings } from '../settings.js';
 import { mimeTypes, saveUpload } from './account.js';
@@ -466,14 +467,15 @@ const createLeadRequest: Endpoint = {
     async (req, partner) => {
       const b = await body(req);
       const fields: Record<string, string> = {};
-      const index = await placeIndex(req.payload);
-      const cityIds = [
-        ...new Set((Array.isArray(b.cities) ? b.cities : []).map((c) => String(idOf(c) ?? ''))),
-      ];
-      const cities = cityIds.filter((id) => index.byId.get(id)?.type === 'city');
-      if (!cities.length || cities.length !== cityIds.length || cities.length > 10) {
-        fields.cities = 'Pick 1 to 10 cities from the list.';
-      }
+      // Any city: ours, or one picked on Google Maps (added as a hidden city if new).
+      const sent = Array.isArray(b.cities) ? b.cities : [];
+      const picked =
+        sent.length && sent.length <= 10
+          ? await resolveCities(req.payload, sent, partner.id)
+          : { ids: [] as number[], error: 'Pick 1 to 10 cities.' };
+      if (picked.error || !picked.ids.length)
+        fields.cities = picked.error ?? 'Pick 1 to 10 cities.';
+      const cities = picked.ids.map(String);
       const kinds = Array.isArray(b.moveKinds) ? [...new Set(b.moveKinds.map(String))] : [];
       if (kinds.some((k) => !KINDS.has(k))) fields.moveKinds = 'Unknown kind of move.';
       let perWeek: number | null = null;
@@ -501,7 +503,8 @@ const createLeadRequest: Endpoint = {
           'You have 3 requests open already. We will call you soon.',
         );
       }
-      const names = cities.map((id) => index.byId.get(id)!.name).join(', ');
+      const index = await placeIndex(req.payload, true);
+      const names = cities.map((id) => index.byId.get(id)?.name ?? id).join(', ');
       const created = (await req.payload.create({
         collection: 'partner-lead-requests',
         data: {

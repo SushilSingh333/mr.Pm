@@ -9,6 +9,7 @@ import { alertStaff } from './staff-alerts.js';
 import { notifyPartner } from './notify.js';
 import { keepRuleCities, marketSettings, type KeepRule, type MarketSettings } from './settings.js';
 import { StaffError } from './staff-error.js';
+import { ID_NOTICES } from './identity.js';
 
 /**
  * The partner marketplace engine: which leads are sold, to whom, and the bookkeeping.
@@ -831,8 +832,34 @@ export function kickEngine(payload: Payload, _why: string): void {
 let minimumAlertDay = '';
 
 export async function sweep(payload: Payload): Promise<Record<string, number>> {
-  const out = { checked: 0, offered: 0, expired: 0, cancelled: 0, reminded: 0 };
+  const out = {
+    checked: 0,
+    offered: 0,
+    expired: 0,
+    cancelled: 0,
+    reminded: 0,
+    profileReminders: 0,
+  };
   const s = await marketSettings(payload, true);
+
+  // Signed up a day ago (within the last week) and still no ID number: one reminder, since
+  // they need it to buy a package. The notification itself marks it as sent.
+  const noId = await db(payload).execute(sql`
+    SELECT p.id FROM partners p
+     WHERE p.created_at < now() - interval '24 hours' AND p.created_at > now() - interval '7 days'
+       AND COALESCE(p.gst_number, '') = '' AND COALESCE(p.pan_number, '') = ''
+       AND COALESCE(p.aadhaar_last4, '') = ''
+       AND NOT EXISTS (SELECT 1 FROM partner_notifications n
+                        WHERE n.partner_id = p.id AND n.title = ${ID_NOTICES.reminder.title})
+     LIMIT 50`);
+  for (const r of noId.rows ?? []) {
+    await notifyPartner(payload, r.id as number, {
+      type: 'account',
+      ...ID_NOTICES.reminder,
+      data: { screen: 'profile' },
+    }).catch(() => undefined);
+    out.profileReminders += 1;
+  }
 
   // From 5 PM (IST), once a day: tell the team which packages are behind today's minimum,
   // so they can give leads by hand before the day ends. The list is on the Partner desk.

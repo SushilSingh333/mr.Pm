@@ -121,6 +121,19 @@ export const Locations: CollectionConfig = {
       },
     },
     {
+      name: 'fromPartnerApp',
+      type: 'checkbox',
+      defaultValue: false,
+      label: 'Added from the partner app',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        condition: (data) => Boolean(data?.fromPartnerApp),
+        description:
+          'A partner picked this city on Google Maps. It is kept as a draft so leads from it can reach partners; it is not on the website unless you publish it.',
+      },
+    },
+    {
       name: 'isServiceable',
       type: 'checkbox',
       defaultValue: false,

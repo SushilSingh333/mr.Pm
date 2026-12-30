@@ -10,6 +10,7 @@ import {
   PARTNER_MAX_FAILED,
   phoneCore,
   rateLimited,
+  requesterIp,
   signPartnerToken,
   verifyPassword,
   type PartnerDoc,
@@ -31,6 +32,15 @@ import {
   sendCode,
 } from '../email-codes.js';
 import { maskEmail, passwordChangedEmail, sendEmail } from '../email.js';
+import {
+  buyingNeeds,
+  hasIdentity,
+  ID_NOTICES,
+  IDENTITY_REQUIRED,
+  readIdentity,
+} from '../identity.js';
+import { notifyPartner } from '../notify.js';
+import { resolveCities } from '../places.js';
 import { dailyMinimums } from '../engine.js';
 import { recordReferral, referrerFor } from '../referrals.js';
 import {
@@ -121,6 +131,7 @@ export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
     ['ownerName', 'Owner name', Boolean(p.ownerName)],
     ['email', 'Email', Boolean(p.email)],
     ['emailVerified', 'Verify your email', Boolean(p.email && p.emailVerifiedAt)],
+    ['identity', 'GST, PAN or Aadhaar number', hasIdentity(p)],
     ['address', 'Address', Boolean(p.address)],
     ['city', 'City', Boolean(idOf(p.city))],
     ['serviceCities', 'Service cities', ((p.serviceCities as unknown[]) ?? []).length > 0],
@@ -167,6 +178,8 @@ export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
     teamSize: (p.teamSize as number) ?? null,
     gstNumber: (p.gstNumber as string) ?? null,
     panNumber: (p.panNumber as string) ?? null,
+    // Only the last 4 digits are ever kept (Aadhaar rules); show it as XXXX XXXX 1234.
+    aadhaarLast4: (p.aadhaarLast4 as string) ?? null,
     status: p.status,
     statusMessage: (p.rejectionReason as string) ?? null,
     paused: Boolean(p.paused),
@@ -176,6 +189,8 @@ export async function partnerOut(req: PayloadRequest, p: PartnerDoc) {
     dailyLeadMin: minimum,
     canPause: minimum === 0,
     relationshipManager: rm,
+    // Before the first purchase: what is still missing (keys as in missingKeys).
+    buying: { ready: buyingNeeds(p).length === 0, missing: buyingNeeds(p) },
     profileCompletion: {
       percent: Math.round((done / checks.length) * 100),
       missing: checks.filter(([, , v]) => !v).map(([, label]) => label),
@@ -223,6 +238,10 @@ const signup: Endpoint = {
       fields.email = 'Enter a valid email.';
     const pwProblem = passwordProblem(b.password);
     if (pwProblem) fields.password = pwProblem;
+    // Optional here (sign-up stays short): a GST number (the business name is the company
+    // name), or a PAN or Aadhaar number. Checked when given; needed before the first purchase.
+    const identity = readIdentity(b);
+    Object.assign(fields, identity.fields);
     if (b.acceptAgreement !== true) fields.acceptAgreement = 'Please accept the partner agreement.';
     // Optional: the code of the partner who told them about us.
     const referrer = b.referralCode ? await referrerFor(req.payload, b.referralCode) : null;
@@ -242,6 +261,13 @@ const signup: Endpoint = {
         phone: 'Already registered.',
       });
 
+    // The business city: one of ours, or a city picked on Google Maps.
+    const home = b.city
+      ? await resolveCities(req.payload, b.city, `signup-${requesterIp(req)}`)
+      : { ids: [] as number[] };
+    if (home.error)
+      return fail('validation', 'Please check the highlighted fields.', { city: home.error });
+
     const created = (await req.payload.create({
       collection: 'partners',
       data: {
@@ -249,7 +275,8 @@ const signup: Endpoint = {
         ownerName,
         phone,
         email,
-        city: idOf(b.city) ? Number(idOf(b.city)) : undefined,
+        ...identity.value,
+        city: home.ids[0] ?? undefined,
         status: 'pending',
         passwordHash: await hashPassword(String(b.password)),
         sessionVersion: 0,
@@ -272,6 +299,15 @@ const signup: Endpoint = {
         referrer,
         created as unknown as Record<string, unknown>,
       ).catch((e) => req.payload.logger.warn({ err: e }, 'partner signup: referral not recorded'));
+    }
+    // No ID number yet: tell them now that they will need it to buy (and a day later again,
+    // from the sweep, if it is still missing).
+    if (!hasIdentity(created)) {
+      await notifyPartner(req.payload, created.id, {
+        type: 'account',
+        ...ID_NOTICES.signup,
+        data: { screen: 'profile' },
+      });
     }
     // The verification code goes out now; the app shows the "enter the code" screen.
     const code = await sendCode(req.payload, created, email, 'verify');
@@ -443,7 +479,7 @@ const updateMe: Endpoint = {
       const data: Record<string, unknown> = {};
       const fields: Record<string, string> = {};
       for (const k of EDITABLE) {
-        if (!(k in b)) continue;
+        if (!(k in b) || k === 'gstNumber' || k === 'panNumber') continue;
         const v = b[k] == null ? '' : String(b[k]).trim();
         if ((k === 'businessName' || k === 'ownerName') && v.length < 2) fields[k] = 'Too short.';
         else if (k === 'email' && !v) fields[k] = 'Your email is needed to reset your password.';
@@ -469,14 +505,42 @@ const updateMe: Endpoint = {
       if (minimum > 0 && typeof data.dailyLeadCap === 'number' && data.dailyLeadCap < minimum) {
         fields.dailyLeadCap = `At least ${minimum} a day while your package runs.`;
       }
-      if ('city' in b) data.city = idOf(b.city) ? Number(idOf(b.city)) : null;
+      if ('gstNumber' in b || 'panNumber' in b || 'aadhaarNumber' in b) {
+        const id = readIdentity({
+          gstNumber: b.gstNumber,
+          panNumber: b.panNumber,
+          aadhaarNumber: b.aadhaarNumber,
+        });
+        Object.assign(fields, id.fields);
+        if ('gstNumber' in b) data.gstNumber = id.value.gstNumber;
+        if ('panNumber' in b) data.panNumber = id.value.panNumber;
+        else if (id.value.gstNumber && !partner.panNumber) data.panNumber = id.value.panNumber;
+        if ('aadhaarNumber' in b) data.aadhaarLast4 = id.value.aadhaarLast4;
+        // Once they have given one, they cannot be left with none.
+        const after = {
+          gstNumber: 'gstNumber' in data ? data.gstNumber : partner.gstNumber,
+          panNumber: 'panNumber' in data ? data.panNumber : partner.panNumber,
+          aadhaarLast4: 'aadhaarLast4' in data ? data.aadhaarLast4 : partner.aadhaarLast4,
+        };
+        if (!Object.keys(id.fields).length && hasIdentity(partner) && !hasIdentity(after))
+          fields.identity = IDENTITY_REQUIRED;
+      }
+      // Cities: ours (ids) or any city picked on Google Maps.
+      if ('city' in b) {
+        if (!b.city) data.city = null;
+        else {
+          const r = await resolveCities(req.payload, b.city, partner.id);
+          if (r.error) fields.city = r.error;
+          else data.city = r.ids[0] ?? null;
+        }
+      }
       if ('serviceCities' in b) {
-        if (!Array.isArray(b.serviceCities)) fields.serviceCities = 'A list of city ids.';
-        else
-          data.serviceCities = b.serviceCities
-            .map((c) => Number(idOf(c)))
-            .filter(Number.isFinite)
-            .slice(0, 30);
+        if (!Array.isArray(b.serviceCities)) fields.serviceCities = 'A list of cities.';
+        else {
+          const r = await resolveCities(req.payload, b.serviceCities, partner.id);
+          if (r.error) fields.serviceCities = r.error;
+          else data.serviceCities = r.ids;
+        }
       }
       if ('moveKinds' in b) {
         if (!Array.isArray(b.moveKinds) || b.moveKinds.some((k) => !KINDS.has(String(k))))
